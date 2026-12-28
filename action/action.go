@@ -76,78 +76,27 @@ func schemaWalk(v any) error {
 			return errors.New("invalid schema type")
 		}
 	}
-	if req, ok := m["required"]; ok {
-		a, yes := req.([]any)
-		if !yes || len(a) == 0 {
-			return errors.New("invalid required")
-		}
-		seen := map[string]bool{}
-		for _, x := range a {
-			s, yes := x.(string)
-			if !yes || s == "" || seen[s] {
-				return errors.New("invalid required")
-			}
-			seen[s] = true
-		}
+	if err := validateRequiredSchema(m); err != nil {
+		return err
 	}
-	for _, k := range []string{"minLength", "maxLength", "minItems", "maxItems"} {
-		if x, ok := m[k]; ok {
-			n, yes := numInt(x)
-			if !yes || n < 0 {
-				return errors.New("invalid bound")
-			}
-		}
+	if err := validateSchemaBoundTypes(m); err != nil {
+		return err
 	}
-	for _, k := range []string{"minimum", "maximum"} {
-		if x, ok := m[k]; ok {
-			if _, yes := numRat(x); !yes {
-				return errors.New("invalid numeric bound")
-			}
-		}
+	if err := validateSchemaBoundOrder(m); err != nil {
+		return err
 	}
-	if a, ok := numRat(m["minLength"]); ok {
-		if b, yes := numRat(m["maxLength"]); yes && a.Cmp(b) > 0 {
-			return errors.New("impossible length bounds")
-		}
+	if err := validateSchemaFlags(m); err != nil {
+		return err
 	}
-	if a, ok := numRat(m["minItems"]); ok {
-		if b, yes := numRat(m["maxItems"]); yes && a.Cmp(b) > 0 {
-			return errors.New("impossible item bounds")
-		}
-	}
-	if a, ok := numRat(m["minimum"]); ok {
-		if b, yes := numRat(m["maximum"]); yes && a.Cmp(b) > 0 {
-			return errors.New("impossible bounds")
-		}
-	}
-	if e, ok := m["enum"]; ok {
-		a, yes := e.([]any)
-		if !yes || len(a) == 0 {
-			return errors.New("invalid enum")
-		}
-	}
-	if ap, ok := m["additionalProperties"]; ok {
-		if _, yes := ap.(bool); !yes {
-			return errors.New("invalid additionalProperties")
-		}
-	}
-	if raw, present := m["properties"]; present {
-		p, ok := raw.(map[string]any)
-		if !ok {
-			return errors.New("invalid properties")
-		}
-		for _, x := range p {
-			if err := schemaWalk(x); err != nil {
-				return err
-			}
-		}
+	if err := validateSchemaProperties(m); err != nil {
+		return err
 	}
 	if x, ok := m["items"]; ok {
 		return schemaWalk(x)
 	}
 	return nil
 }
-func validateJSON(raw json.RawMessage, s json.RawMessage) error {
+func validateJSON(raw, s json.RawMessage) error {
 	var v, sp any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -176,96 +125,20 @@ func validateValue(v, sp any, path string) error {
 	if !ok {
 		return nil
 	}
-	if e, ok := m["enum"].([]any); ok {
-		found := false
-		for _, x := range e {
-			if enumEqual(x, v) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("%s not in enum", path)
-		}
+	if err := validateValueKind(v, m, path); err != nil {
+		return err
 	}
-	if t, ok := m["type"].(string); ok {
-		good := map[string]bool{"object": func() bool { _, x := v.(map[string]any); return x }(), "array": func() bool { _, x := v.([]any); return x }(), "string": func() bool { _, x := v.(string); return x }(), "number": func() bool { _, x := v.(json.Number); return x }(), "integer": func() bool {
-			x, ok := v.(json.Number)
-			if !ok {
-				return false
-			}
-			r, e := new(big.Rat).SetString(x.String())
-			return e && r.IsInt()
-		}(), "boolean": func() bool { _, x := v.(bool); return x }(), "null": v == nil}
-		if !good[t] {
-			return fmt.Errorf("%s type violation", path)
-		}
+	switch x := v.(type) {
+	case map[string]any:
+		return validateObjectValue(x, m, path)
+	case string:
+		return validateStringValue(x, m, path)
+	case json.Number:
+		return validateNumberValue(x, m, path)
+	case []any:
+		return validateArrayValue(x, m, path)
 	}
-	if x, ok := v.(map[string]any); ok {
-		if req, ok := m["required"].([]any); ok {
-			for _, k := range req {
-				ks := fmt.Sprint(k)
-				if _, yes := x[ks]; !yes {
-					return fmt.Errorf("%s missing required %s", path, ks)
-				}
-			}
-		}
-		p := map[string]any{}
-		if raw, ok := m["properties"]; ok {
-			p, _ = raw.(map[string]any)
-		}
-		if raw, ok := m["properties"]; ok {
-			_ = raw
-			for k, sv := range p {
-				if vv, yes := x[k]; yes {
-					if err := validateValue(vv, sv, path+"."+k); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if ap, ok := m["additionalProperties"].(bool); ok && !ap {
-			for k := range x {
-				if _, yes := p[k]; !yes {
-					return fmt.Errorf("%s additional property %s", path, k)
-				}
-			}
-		}
-	}
-	if x, ok := v.(string); ok {
-		if n, ok := numInt(m["minLength"]); ok && len([]rune(x)) < n {
-			return fmt.Errorf("%s minLength", path)
-		}
-		if n, ok := numInt(m["maxLength"]); ok && len([]rune(x)) > n {
-			return fmt.Errorf("%s maxLength", path)
-		}
-	}
-	if x, ok := v.(json.Number); ok {
-		xr, e := new(big.Rat).SetString(x.String())
-		if e {
-			if n, yes := numRat(m["minimum"]); yes && xr.Cmp(n) < 0 {
-				return fmt.Errorf("%s minimum", path)
-			}
-			if n, yes := numRat(m["maximum"]); yes && xr.Cmp(n) > 0 {
-				return fmt.Errorf("%s maximum", path)
-			}
-		}
-	}
-	if x, ok := v.([]any); ok {
-		if n, yes := numInt(m["minItems"]); yes && len(x) < n {
-			return fmt.Errorf("%s minItems", path)
-		}
-		if n, yes := numInt(m["maxItems"]); yes && len(x) > n {
-			return fmt.Errorf("%s maxItems", path)
-		}
-		if sp, yes := m["items"]; yes {
-			for i, z := range x {
-				if err := validateValue(z, sp, fmt.Sprintf("%s[%d]", path, i)); err != nil {
-					return err
-				}
-			}
-		}
-	}
+
 	return nil
 }
 
@@ -283,28 +156,9 @@ func enumEqual(a, b any) bool {
 		br, bok := parseNumber(bv)
 		return aok && bok && ar.Cmp(br) == 0
 	case []any:
-		bv, ok := b.([]any)
-		if !ok || len(av) != len(bv) {
-			return false
-		}
-		for i := range av {
-			if !enumEqual(av[i], bv[i]) {
-				return false
-			}
-		}
-		return true
+		return enumEqualArray(av, b)
 	case map[string]any:
-		bv, ok := b.(map[string]any)
-		if !ok || len(av) != len(bv) {
-			return false
-		}
-		for k, x := range av {
-			y, exists := bv[k]
-			if !exists || !enumEqual(x, y) {
-				return false
-			}
-		}
-		return true
+		return enumEqualObject(av, b)
 	case string:
 		bv, ok := b.(string)
 		return ok && av == bv
@@ -707,53 +561,15 @@ func (r *Registry) Invoke(ctx context.Context, c Call) Result {
 		return reject(c, InvalidArgument, err.Error())
 	}
 	if e.Def.Confirmation.Required {
-		if c.Confirmation == nil {
-			return reject(c, ConfirmationRequired, "confirmation required")
+		if failure := r.consumeConfirmation(c, e.Def); failure != nil {
+			return reject(c, failure.Code, failure.Message)
 		}
-		canon, ce := canonical.JSON(c.Arguments)
-		if ce != nil {
-			return reject(c, InvalidArgument, ce.Error())
-		}
-		h := sha256.Sum256(canon)
-		r.mu.Lock()
-		r.pruneConfirmationsLocked(time.Now())
-		grant, issued := r.grants[c.Confirmation.Token]
-		if !issued || grant.SessionID != c.SessionID {
-			r.mu.Unlock()
-			return reject(c, ConfirmationInvalid, "unissued or wrong-session confirmation")
-		}
-		if !validPresentation(*c.Confirmation, grant) {
-			r.mu.Unlock()
-			return reject(c, ConfirmationInvalid, "confirmation binding mismatch")
-		}
-		if grant.Used || !grant.ExpiresAt.After(time.Now()) || grant.ActionID != c.ActionID || grant.ActionVersion != e.Def.Version || grant.Target != c.Target || grant.Safety != e.Def.Safety || grant.PolicyID != c.PolicyID || grant.PolicyEpoch != c.PolicyEpoch || (grant.RevisionMin > 0 && c.Target.ObservedRevision < grant.RevisionMin) || (grant.RevisionMax > 0 && c.Target.ObservedRevision > grant.RevisionMax) {
-			r.mu.Unlock()
-			return reject(c, ConfirmationInvalid, "invalid confirmation")
-		}
-		if grant.ArgHash != hex.EncodeToString(h[:]) {
-			r.mu.Unlock()
-			return reject(c, ConfirmationInvalid, "argument hash mismatch")
-		}
-		if _, used := r.used[c.Confirmation.Token]; used {
-			r.mu.Unlock()
-			return reject(c, ConfirmationInvalid, "confirmation replay")
-		}
-		delete(r.grants, c.Confirmation.Token)
-		r.used[c.Confirmation.Token] = grant.ExpiresAt
-		r.mu.Unlock()
 	}
 	out, err := e.H(ctx, c, v)
 	if err != nil {
 		return reject(c, Internal, err.Error())
 	}
-	var b json.RawMessage
-	if x, ok := out.(json.RawMessage); ok {
-		b = x
-	} else if x, ok := out.([]byte); ok {
-		b = x
-	} else {
-		b, _ = json.Marshal(out)
-	}
+	b := encodeActionOutput(out)
 	if err := validateJSON(b, e.Def.OutputSchema.JSON); err != nil {
 		if errors.Is(err, ErrNumericLimit) {
 			return reject(c, ResourceLimit, err.Error())
@@ -767,3 +583,264 @@ func reject(c Call, code Code, msg string) Result {
 }
 
 var _ = fmt.Sprintf
+
+func validateRequiredSchema(m map[string]any) error {
+	if req, ok := m["required"]; ok {
+		a, yes := req.([]any)
+		if !yes || len(a) == 0 {
+			return errors.New("invalid required")
+		}
+		seen := map[string]bool{}
+		for _, x := range a {
+			s, yes := x.(string)
+			if !yes || s == "" || seen[s] {
+				return errors.New("invalid required")
+			}
+			seen[s] = true
+		}
+	}
+	return nil
+}
+
+func validateSchemaBoundTypes(m map[string]any) error {
+	for _, k := range []string{"minLength", "maxLength", "minItems", "maxItems"} {
+		if x, ok := m[k]; ok {
+			n, yes := numInt(x)
+			if !yes || n < 0 {
+				return errors.New("invalid bound")
+			}
+		}
+	}
+	for _, k := range []string{"minimum", "maximum"} {
+		if x, ok := m[k]; ok {
+			if _, yes := numRat(x); !yes {
+				return errors.New("invalid numeric bound")
+			}
+		}
+	}
+	return nil
+}
+
+func validateSchemaBoundOrder(m map[string]any) error {
+	if a, ok := numRat(m["minLength"]); ok {
+		if b, yes := numRat(m["maxLength"]); yes && a.Cmp(b) > 0 {
+			return errors.New("impossible length bounds")
+		}
+	}
+	if a, ok := numRat(m["minItems"]); ok {
+		if b, yes := numRat(m["maxItems"]); yes && a.Cmp(b) > 0 {
+			return errors.New("impossible item bounds")
+		}
+	}
+	if a, ok := numRat(m["minimum"]); ok {
+		if b, yes := numRat(m["maximum"]); yes && a.Cmp(b) > 0 {
+			return errors.New("impossible bounds")
+		}
+	}
+	return nil
+}
+
+func validateSchemaFlags(m map[string]any) error {
+	if e, ok := m["enum"]; ok {
+		a, yes := e.([]any)
+		if !yes || len(a) == 0 {
+			return errors.New("invalid enum")
+		}
+	}
+	if ap, ok := m["additionalProperties"]; ok {
+		if _, yes := ap.(bool); !yes {
+			return errors.New("invalid additionalProperties")
+		}
+	}
+	return nil
+}
+
+func validateSchemaProperties(m map[string]any) error {
+	if raw, present := m["properties"]; present {
+		p, ok := raw.(map[string]any)
+		if !ok {
+			return errors.New("invalid properties")
+		}
+		for _, x := range p {
+			if err := schemaWalk(x); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateValueKind(v any, m map[string]any, path string) error {
+	if e, ok := m["enum"].([]any); ok {
+		found := false
+		for _, x := range e {
+			if enumEqual(x, v) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("%s not in enum", path)
+		}
+	}
+	if t, ok := m["type"].(string); ok {
+		good := map[string]bool{"object": func() bool { _, x := v.(map[string]any); return x }(), "array": func() bool { _, x := v.([]any); return x }(), "string": func() bool { _, x := v.(string); return x }(), "number": func() bool { _, x := v.(json.Number); return x }(), "integer": func() bool {
+			x, ok := v.(json.Number)
+			if !ok {
+				return false
+			}
+			r, e := new(big.Rat).SetString(x.String())
+			return e && r.IsInt()
+		}(), "boolean": func() bool { _, x := v.(bool); return x }(), "null": v == nil}
+		if !good[t] {
+			return fmt.Errorf("%s type violation", path)
+		}
+	}
+	return nil
+}
+
+func validateObjectValue(x map[string]any, m map[string]any, path string) error {
+	if err := validateRequiredValue(x, m, path); err != nil {
+		return err
+	}
+	p, _ := m["properties"].(map[string]any)
+	for k, sv := range p {
+		if vv, yes := x[k]; yes {
+			if err := validateValue(vv, sv, path+"."+k); err != nil {
+				return err
+			}
+		}
+	}
+	if ap, ok := m["additionalProperties"].(bool); ok && !ap {
+		for k := range x {
+			if _, yes := p[k]; !yes {
+				return fmt.Errorf("%s additional property %s", path, k)
+			}
+		}
+	}
+	return nil
+}
+
+func validateStringValue(x string, m map[string]any, path string) error {
+	if n, ok := numInt(m["minLength"]); ok && len([]rune(x)) < n {
+		return fmt.Errorf("%s minLength", path)
+	}
+	if n, ok := numInt(m["maxLength"]); ok && len([]rune(x)) > n {
+		return fmt.Errorf("%s maxLength", path)
+	}
+	return nil
+}
+
+func validateNumberValue(x json.Number, m map[string]any, path string) error {
+	xr, e := new(big.Rat).SetString(x.String())
+	if e {
+		if n, yes := numRat(m["minimum"]); yes && xr.Cmp(n) < 0 {
+			return fmt.Errorf("%s minimum", path)
+		}
+		if n, yes := numRat(m["maximum"]); yes && xr.Cmp(n) > 0 {
+			return fmt.Errorf("%s maximum", path)
+		}
+	}
+	return nil
+}
+
+func validateArrayValue(x []any, m map[string]any, path string) error {
+	if n, yes := numInt(m["minItems"]); yes && len(x) < n {
+		return fmt.Errorf("%s minItems", path)
+	}
+	if n, yes := numInt(m["maxItems"]); yes && len(x) > n {
+		return fmt.Errorf("%s maxItems", path)
+	}
+	if sp, yes := m["items"]; yes {
+		for i, z := range x {
+			if err := validateValue(z, sp, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateRequiredValue(x, m map[string]any, path string) error {
+	if req, ok := m["required"].([]any); ok {
+		for _, k := range req {
+			ks := fmt.Sprint(k)
+			if _, yes := x[ks]; !yes {
+				return fmt.Errorf("%s missing required %s", path, ks)
+			}
+		}
+	}
+	return nil
+}
+
+func enumEqualArray(av []any, b any) bool {
+	bv, ok := b.([]any)
+	if !ok || len(av) != len(bv) {
+		return false
+	}
+	for i := range av {
+		if !enumEqual(av[i], bv[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func enumEqualObject(av map[string]any, b any) bool {
+	bv, ok := b.(map[string]any)
+	if !ok || len(av) != len(bv) {
+		return false
+	}
+	for k, x := range av {
+		y, exists := bv[k]
+		if !exists || !enumEqual(x, y) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Registry) consumeConfirmation(c Call, definition Definition) *Error {
+	if c.Confirmation == nil {
+		return &Error{Code: ConfirmationRequired, Message: "confirmation required"}
+	}
+	canon, ce := canonical.JSON(c.Arguments)
+	if ce != nil {
+		return &Error{Code: InvalidArgument, Message: ce.Error()}
+	}
+	h := sha256.Sum256(canon)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruneConfirmationsLocked(time.Now())
+	grant, issued := r.grants[c.Confirmation.Token]
+	if !issued || grant.SessionID != c.SessionID {
+		return &Error{Code: ConfirmationInvalid, Message: "unissued or wrong-session confirmation"}
+	}
+	if !validPresentation(*c.Confirmation, grant) {
+		return &Error{Code: ConfirmationInvalid, Message: "confirmation binding mismatch"}
+	}
+	if grant.Used || !grant.ExpiresAt.After(time.Now()) || grant.ActionID != c.ActionID || grant.ActionVersion != definition.Version || grant.Target != c.Target || grant.Safety != definition.Safety || grant.PolicyID != c.PolicyID || grant.PolicyEpoch != c.PolicyEpoch || (grant.RevisionMin > 0 && c.Target.ObservedRevision < grant.RevisionMin) || (grant.RevisionMax > 0 && c.Target.ObservedRevision > grant.RevisionMax) {
+		return &Error{Code: ConfirmationInvalid, Message: "invalid confirmation"}
+	}
+	if grant.ArgHash != hex.EncodeToString(h[:]) {
+		return &Error{Code: ConfirmationInvalid, Message: "argument hash mismatch"}
+	}
+	if _, used := r.used[c.Confirmation.Token]; used {
+		return &Error{Code: ConfirmationInvalid, Message: "confirmation replay"}
+	}
+	delete(r.grants, c.Confirmation.Token)
+	r.used[c.Confirmation.Token] = grant.ExpiresAt
+	return nil
+}
+
+func encodeActionOutput(out any) json.RawMessage {
+	var b json.RawMessage
+	if x, ok := out.(json.RawMessage); ok {
+		b = x
+	} else if x, ok := out.([]byte); ok {
+		b = x
+	} else {
+		b, _ = json.Marshal(out)
+	}
+	return b
+}

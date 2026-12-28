@@ -543,7 +543,7 @@ const SchemaViolation untyped int = -32017
 const StaleTarget untyped int = -32011
 const UnsupportedVersion untyped int = -32002
 const Version untyped string = "1.0"
-func DecodeLine(line []byte, max int) (Request, error)
+func DecodeLine(line []byte, maxBytes int) (Request, error)
 func Errorf(code int, format string, args ...any) *Error
 func Marshal(v any) ([]byte, error)
 method (ID) Valid() bool

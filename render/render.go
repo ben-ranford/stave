@@ -17,6 +17,10 @@ import (
 	"github.com/ben-ranford/stave/theme"
 )
 
+const ansiReset = "\x1b[0m"
+
+const surfaceInsetRole = "surface.inset"
+
 const machineSchemaVersion = "stave-render-v1"
 
 type EventContext struct {
@@ -355,7 +359,7 @@ func styleForNode(node semantic.Node, resolved theme.Resolved) surface.ResolvedS
 		style = applyStatusVariant(style, resolved, variant)
 	case "code":
 		style.Foreground = tokenString(resolved, "ink.code", "#7dd3fc")
-		style.Background = tokenString(resolved, "surface.inset", style.Background)
+		style.Background = tokenString(resolved, surfaceInsetRole, style.Background)
 	case "button", "menuitem", "tab":
 		style.Foreground = tokenString(resolved, "action.primary.fg", style.Foreground)
 		style.Background = tokenString(resolved, "action.primary.bg", style.Background)
@@ -364,7 +368,7 @@ func styleForNode(node semantic.Node, resolved theme.Resolved) surface.ResolvedS
 	case "columnheader", "rowheader":
 		style.Foreground = tokenString(resolved, "table.header", style.Foreground)
 	case "textbox", "searchbox", "combobox":
-		style.Background = tokenString(resolved, "surface.inset", style.Background)
+		style.Background = tokenString(resolved, surfaceInsetRole, style.Background)
 	case "form":
 		style.Foreground = tokenString(resolved, "form.label", style.Foreground)
 	}
@@ -439,7 +443,7 @@ func validateResolvedTheme(resolved theme.Resolved) error {
 		"surface.canvas",
 		"surface.raised",
 		"surface.overlay",
-		"surface.inset",
+		surfaceInsetRole,
 		"surface.selected",
 		"ink.primary",
 		"ink.secondary",
@@ -593,38 +597,9 @@ func (w Writer) Render(s surface.Surface) (string, error) {
 		return out, nil
 	}
 	var b strings.Builder
-	var current surface.ResolvedStyle
 	for y := 0; y < s.Height; y++ {
-		for x := 0; x < s.Width; x++ {
-			cell := s.At(x, y)
-			if cell.Continuation {
-				continue
-			}
-			style := styleByID(s, cell.Style)
-			if cell.Grapheme == "" && style == (surface.ResolvedStyle{}) && current != (surface.ResolvedStyle{}) {
-				b.WriteByte(' ')
-				continue
-			}
-			if style != current {
-				if current != (surface.ResolvedStyle{}) {
-					b.WriteString("\x1b[0m")
-				}
-				seq, err := w.styleSequence(style)
-				if err != nil {
-					return "", err
-				}
-				b.WriteString(seq)
-				current = style
-			}
-			text := cell.Grapheme
-			if text == "" {
-				text = " "
-			}
-			b.WriteString(iterminal.Sanitize(text))
-		}
-		if current != (surface.ResolvedStyle{}) {
-			b.WriteString("\x1b[0m")
-			current = surface.ResolvedStyle{}
+		if err := w.renderRow(&b, s, y); err != nil {
+			return "", err
 		}
 		if y+1 < s.Height {
 			b.WriteByte('\n')
@@ -648,7 +623,7 @@ func (w Writer) wrapText(text string, style surface.ResolvedStyle) (string, erro
 	if seq == "" {
 		return text, nil
 	}
-	return seq + text + "\x1b[0m", nil
+	return seq + text + ansiReset, nil
 }
 
 func (w Writer) allowANSI() bool {
@@ -683,21 +658,7 @@ func (w Writer) styleSequence(style surface.ResolvedStyle) (string, error) {
 		parts = append(parts, "7")
 	}
 	switch w.Manifest.Color {
-	case capability.ColorTrueColor:
-		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
-			parts = append(parts, fg)
-		}
-		if bg, ok := colorSequence(style.Background, "48", w.Manifest.Color); ok {
-			parts = append(parts, bg)
-		}
-	case capability.ColorANSI256:
-		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
-			parts = append(parts, fg)
-		}
-		if bg, ok := colorSequence(style.Background, "48", w.Manifest.Color); ok {
-			parts = append(parts, bg)
-		}
-	case capability.ColorANSI16:
+	case capability.ColorTrueColor, capability.ColorANSI256, capability.ColorANSI16:
 		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
 			parts = append(parts, fg)
 		}
@@ -845,3 +806,38 @@ func ansi16Background(code int) int {
 }
 
 func sq(v int) int { return v * v }
+
+func (w Writer) renderRow(b *strings.Builder, s surface.Surface, y int) error {
+	var current surface.ResolvedStyle
+	for x := 0; x < s.Width; x++ {
+		cell := s.At(x, y)
+		if cell.Continuation {
+			continue
+		}
+		style := styleByID(s, cell.Style)
+		if cell.Grapheme == "" && style == (surface.ResolvedStyle{}) && current != (surface.ResolvedStyle{}) {
+			b.WriteByte(' ')
+			continue
+		}
+		if style != current {
+			if current != (surface.ResolvedStyle{}) {
+				b.WriteString(ansiReset)
+			}
+			seq, err := w.styleSequence(style)
+			if err != nil {
+				return err
+			}
+			b.WriteString(seq)
+			current = style
+		}
+		text := cell.Grapheme
+		if text == "" {
+			text = " "
+		}
+		b.WriteString(iterminal.Sanitize(text))
+	}
+	if current != (surface.ResolvedStyle{}) {
+		b.WriteString(ansiReset)
+	}
+	return nil
+}

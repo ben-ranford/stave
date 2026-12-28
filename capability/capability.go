@@ -204,203 +204,13 @@ func (n Negotiation) Resolve() (Manifest, []Diagnostic) {
 	r := sanitizeManifest(n.RuntimeDetected.Clone())
 	diags := make([]Diagnostic, 0, 16)
 	c := sanitizeManifest(n.ClientOffered.Clone())
-	appDeniedColor := false
-	userDeniedColor := false
-
-	if n.ClientPresent {
-		if c.Width > 0 && (r.Width == 0 || c.Width < r.Width) {
-			r.Width = c.Width
-			diags = append(diags, diag("client.viewport.width", "width", "client width limited the negotiated viewport"))
-		}
-		if c.Height > 0 && (r.Height == 0 || c.Height < r.Height) {
-			r.Height = c.Height
-			diags = append(diags, diag("client.viewport.height", "height", "client height limited the negotiated viewport"))
-		}
-		r.Color = minColor(r.Color, c.Color)
-		r.HardwareColor = minColor(colorCeiling(r), c.Color)
-		r.Unicode = minUnicode(r.Unicode, c.Unicode)
-		r.Interactive = r.Interactive && c.Interactive
-		r.TTY = r.TTY && c.TTY
-		r.CursorAddressing = r.CursorAddressing && c.CursorAddressing
-		r.AlternateScreen = r.AlternateScreen && c.AlternateScreen
-		r.Mouse = r.Mouse && c.Mouse
-		r.BracketedPaste = r.BracketedPaste && c.BracketedPaste
-		r.SecureInput = r.SecureInput && c.SecureInput
-		r.ScreenReader = r.ScreenReader && c.ScreenReader
-		r.Clipboard = r.Clipboard && c.Clipboard
-		r.CoordinateFallback = r.CoordinateFallback && c.CoordinateFallback
-		if r.Color != colorCeiling(n.RuntimeDetected) {
-			diags = append(diags, diag("client.color.ceiling", "color", "client offer reduced the available color ceiling"))
-		}
-		if !r.Mouse && n.RuntimeDetected.Mouse {
-			diags = append(diags, diag("client.mouse.ceiling", "mouse", "client offer disabled mouse support"))
-		}
-		if !r.CoordinateFallback && n.RuntimeDetected.CoordinateFallback {
-			diags = append(diags, diag("client.coordinate.ceiling", "coordinateFallback", "client offer disabled coordinate fallback"))
-		}
-	}
-
-	if n.ClientPresent && c.OutputMode != "" && c.OutputMode != OutputAuto {
-		r.OutputMode = c.OutputMode
-	}
-	if n.Application.OutputMode != "" && n.Application.OutputMode != OutputAuto {
-		r.OutputMode = n.Application.OutputMode
-	}
-	if n.UserOverrides.OutputMode != "" && n.UserOverrides.OutputMode != OutputAuto {
-		r.OutputMode = n.UserOverrides.OutputMode
-	}
-
-	if n.Application.MaxColor > 0 && r.HardwareColor > n.Application.MaxColor {
-		r.HardwareColor = n.Application.MaxColor
-	}
-	if n.Application.MaxColor > 0 && r.Color > n.Application.MaxColor {
-		r.Color = n.Application.MaxColor
-		diags = append(diags, diag("application.color.ceiling", "color", "application policy lowered the color ceiling"))
-	}
-
-	if n.Application.Color == ColorNever {
-		r.Color = ColorNone
-		r.ColorDisabled = true
-		appDeniedColor = true
-		diags = append(diags, diag("application.color.never", "color", "application policy disabled color"))
-	}
-	if n.UserOverrides.Color == ColorNever {
-		r.Color = ColorNone
-		r.ColorDisabled = true
-		userDeniedColor = true
-		diags = append(diags, diag("user.color.never", "color", "user override disabled color"))
-	}
-
-	if n.Application.RequireTTY && !r.TTY {
-		r.OutputMode = OutputPlain
-		r.Interactive = false
-		diags = append(diags, diag("application.require_tty", "tty", "application policy required a TTY so negotiation degraded to plain output"))
-	}
-
-	applyBool := func(field string, dst *bool, v *bool, code string, msg string) {
-		if v != nil && !*v && *dst {
-			*dst = false
-			diags = append(diags, diag(code, field, msg))
-		}
-	}
-
-	if n.Application.Unicode != nil && !*n.Application.Unicode && r.Unicode != UnicodeASCII {
-		r.Unicode = UnicodeASCII
-		diags = append(diags, diag("application.unicode.ascii", "unicode", "application policy forced ASCII-safe output"))
-	}
-	applyBool("reducedMotion", &r.ReducedMotion, n.Application.Motion, "application.motion.reduced", "application policy disabled nonessential motion")
-	applyBool("mouse", &r.Mouse, n.Application.Mouse, "application.mouse.disabled", "application policy disabled mouse support")
-	applyBool("alternateScreen", &r.AlternateScreen, n.Application.AlternateScreen, "application.alt.disabled", "application policy disabled alternate screen")
-	applyBool("cursorAddressing", &r.CursorAddressing, n.Application.CursorAddressing, "application.cursor.disabled", "application policy disabled cursor addressing")
-	applyBool("bracketedPaste", &r.BracketedPaste, n.Application.BracketedPaste, "application.paste.disabled", "application policy disabled bracketed paste")
-	applyBool("clipboard", &r.Clipboard, n.Application.Clipboard, "application.clipboard.disabled", "application policy disabled clipboard support")
-	applyBool("secureInput", &r.SecureInput, n.Application.SecureInput, "application.secure_input.disabled", "application policy disabled secure input")
-	applyBool("screenReader", &r.ScreenReader, n.Application.ScreenReader, "application.screen_reader.disabled", "application policy disabled screen-reader mode")
-	applyBool("coordinateFallback", &r.CoordinateFallback, n.Application.CoordinateFallback, "application.coordinate.disabled", "application policy disabled coordinate fallback")
-
-	if n.UserOverrides.Unicode != nil && !*n.UserOverrides.Unicode && r.Unicode != UnicodeASCII {
-		r.Unicode = UnicodeASCII
-		diags = append(diags, diag("user.unicode.ascii", "unicode", "user override forced ASCII-safe output"))
-	}
-	applyBool("reducedMotion", &r.ReducedMotion, n.UserOverrides.ReducedMotion, "user.motion.reduced", "user override disabled nonessential motion")
-	applyBool("mouse", &r.Mouse, n.UserOverrides.Mouse, "user.mouse.disabled", "user override disabled mouse support")
-	applyBool("alternateScreen", &r.AlternateScreen, n.UserOverrides.AlternateScreen, "user.alt.disabled", "user override disabled alternate screen")
-	applyBool("cursorAddressing", &r.CursorAddressing, n.UserOverrides.CursorAddressing, "user.cursor.disabled", "user override disabled cursor addressing")
-	applyBool("bracketedPaste", &r.BracketedPaste, n.UserOverrides.BracketedPaste, "user.paste.disabled", "user override disabled bracketed paste")
-	applyBool("clipboard", &r.Clipboard, n.UserOverrides.Clipboard, "user.clipboard.disabled", "user override disabled clipboard support")
-	applyBool("secureInput", &r.SecureInput, n.UserOverrides.SecureInput, "user.secure_input.disabled", "user override disabled secure input")
-	applyBool("screenReader", &r.ScreenReader, n.UserOverrides.ScreenReader, "user.screen_reader.disabled", "user override disabled screen-reader mode")
-	applyBool("coordinateFallback", &r.CoordinateFallback, n.UserOverrides.CoordinateFallback, "user.coordinate.disabled", "user override disabled coordinate fallback")
-
-	if n.UserOverrides.Color == ColorAlways && r.Color == ColorNone && !appDeniedColor && !userDeniedColor {
-		if ceiling := minColor(r.HardwareColor, maxColorPolicy(n.Application.MaxColor, r.HardwareColor)); ceiling > ColorNone && r.TTY && r.OutputMode != OutputPlain && r.OutputMode != OutputDumb {
-			r.Color = ceiling
-			r.ColorDisabled = false
-			diags = append(diags, diag("user.color.always", "color", "user override re-enabled color up to the negotiated ceiling"))
-		}
-	}
-
-	applyBool("clipboard", &r.Clipboard, n.Security.Clipboard, "security.clipboard.denied", "security policy disabled clipboard support")
-	applyBool("secureInput", &r.SecureInput, n.Security.SecureInput, "security.secure_input.denied", "security policy disabled secure input")
-	applyBool("coordinateFallback", &r.CoordinateFallback, n.Security.CoordinateFallback, "security.coordinate.denied", "security policy disabled coordinate fallback")
-	applyBool("alternateScreen", &r.AlternateScreen, n.Security.AlternateScreen, "security.alt.denied", "security policy disabled alternate screen")
-	applyBool("bracketedPaste", &r.BracketedPaste, n.Security.BracketedPaste, "security.paste.denied", "security policy disabled bracketed paste")
-
-	if r.OutputMode == OutputMachineJSON || r.OutputMode == OutputMachineJSONL {
-		r.Color = ColorNone
-		r.Unicode = minUnicode(r.Unicode, UnicodeASCII)
-		r.CursorAddressing = false
-		r.AlternateScreen = false
-		r.Mouse = false
-		r.BracketedPaste = false
-		r.Interactive = false
-		r.CoordinateFallback = false
-		diags = append(diags, diag("output.machine", "outputMode", "machine output disabled interactive decoration"))
-	}
-
-	if r.ScreenReader && r.OutputMode == OutputAuto {
-		r.OutputMode = OutputAccessibleLine
-		r.CursorAddressing = false
-		r.AlternateScreen = false
-		r.Mouse = false
-		r.BracketedPaste = false
-		r.CoordinateFallback = false
-		diags = append(diags, diag("screen_reader.accessible_line", "screenReader", "screen-reader mode selected accessible line output"))
-	}
-
-	if !r.TTY {
-		if r.OutputMode != OutputMachineJSON && r.OutputMode != OutputMachineJSONL && r.OutputMode != OutputAccessibleLine {
-			r.OutputMode = OutputPlain
-		}
-		r.Color = ColorNone
-		r.Unicode = UnicodeASCII
-		r.CursorAddressing = false
-		r.AlternateScreen = false
-		r.Mouse = false
-		r.BracketedPaste = false
-		r.Interactive = false
-		r.CoordinateFallback = false
-		diags = append(diags, diag("runtime.non_tty", "tty", "non-TTY output disabled interactive terminal features"))
-	}
-
-	if r.OutputMode == OutputDumb {
-		r.Color = ColorNone
-		r.Unicode = UnicodeASCII
-		r.CursorAddressing = false
-		r.AlternateScreen = false
-		r.Mouse = false
-		r.BracketedPaste = false
-		r.CoordinateFallback = false
-		diags = append(diags, diag("runtime.dumb", "outputMode", "dumb terminal fallback disabled advanced terminal features"))
-	}
-
-	if r.OutputMode == OutputAccessibleLine {
-		r.CursorAddressing = false
-		r.AlternateScreen = false
-		r.Mouse = false
-		r.BracketedPaste = false
-		r.CoordinateFallback = false
-		r.ReducedMotion = true
-		diags = append(diags, diag("output.accessible_line", "outputMode", "accessible line output disabled redraw-dependent features"))
-	}
-
-	if r.Width > 0 && r.Width < 40 {
-		diags = append(diags, diag("viewport.narrow.essential", "width", "viewport width limited rendering to essential content"))
-	} else if r.Width > 0 && r.Width < 60 {
-		diags = append(diags, diag("viewport.narrow.records", "width", "viewport width requires record-style table fallback"))
-	} else if r.Width > 0 && r.Width < 90 {
-		diags = append(diags, diag("viewport.narrow.single_pane", "width", "viewport width requires single-pane disclosure fallback"))
-	}
-
-	if r.HardwareColor == ColorNone {
-		r.Color = ColorNone
-	}
-	if !r.CursorAddressing {
-		r.AlternateScreen = false
-	}
-	if !r.TTY {
-		r.SecureInput = false
-	}
+	n.applyClientOffer(&r, c, &diags)
+	n.applyColorAndMode(&r, c, &diags)
+	n.applyFlags(&r, &diags)
+	n.applyForcedColor(&r, &diags)
+	n.applySecurityFlags(&r, &diags)
+	applyOutputMode(&r, &diags)
+	applyViewportLimits(&r, &diags)
 
 	return sanitizeManifest(r), stableDiagnostics(diags)
 }
@@ -547,7 +357,7 @@ func colorCeiling(m Manifest) ColorLevel {
 	return m.Color
 }
 
-func maxColorPolicy(policy ColorLevel, fallback ColorLevel) ColorLevel {
+func maxColorPolicy(policy, fallback ColorLevel) ColorLevel {
 	if policy > 0 {
 		return policy
 	}
@@ -586,9 +396,218 @@ func diag(code, field, message string) Diagnostic {
 	return Diagnostic{Code: code, Field: field, Message: message}
 }
 
-func max(a, b int) int {
-	if a > b {
-		return a
+func (n Negotiation) applyClientOffer(r *Manifest, c Manifest, diags *[]Diagnostic) {
+	if !n.ClientPresent {
+		return
 	}
-	return b
+	applyClientViewport(r, c, diags)
+	r.Color = minColor(r.Color, c.Color)
+	r.HardwareColor = minColor(colorCeiling(*r), c.Color)
+	r.Unicode = minUnicode(r.Unicode, c.Unicode)
+	r.Interactive = r.Interactive && c.Interactive
+	r.TTY = r.TTY && c.TTY
+	r.CursorAddressing = r.CursorAddressing && c.CursorAddressing
+	r.AlternateScreen = r.AlternateScreen && c.AlternateScreen
+	r.Mouse = r.Mouse && c.Mouse
+	r.BracketedPaste = r.BracketedPaste && c.BracketedPaste
+	r.SecureInput = r.SecureInput && c.SecureInput
+	r.ScreenReader = r.ScreenReader && c.ScreenReader
+	r.Clipboard = r.Clipboard && c.Clipboard
+	r.CoordinateFallback = r.CoordinateFallback && c.CoordinateFallback
+	n.recordClientLimits(r, diags)
+}
+
+func (n Negotiation) applyColorAndMode(r *Manifest, c Manifest, diags *[]Diagnostic) {
+	if n.ClientPresent && c.OutputMode != "" && c.OutputMode != OutputAuto {
+		r.OutputMode = c.OutputMode
+	}
+	if n.Application.OutputMode != "" && n.Application.OutputMode != OutputAuto {
+		r.OutputMode = n.Application.OutputMode
+	}
+	if n.UserOverrides.OutputMode != "" && n.UserOverrides.OutputMode != OutputAuto {
+		r.OutputMode = n.UserOverrides.OutputMode
+	}
+
+	if n.Application.MaxColor > 0 && r.HardwareColor > n.Application.MaxColor {
+		r.HardwareColor = n.Application.MaxColor
+	}
+	if n.Application.MaxColor > 0 && r.Color > n.Application.MaxColor {
+		r.Color = n.Application.MaxColor
+		*diags = append(*diags, diag("application.color.ceiling", "color", "application policy lowered the color ceiling"))
+	}
+
+	if n.Application.Color == ColorNever {
+		r.Color = ColorNone
+		r.ColorDisabled = true
+		*diags = append(*diags, diag("application.color.never", "color", "application policy disabled color"))
+	}
+	if n.UserOverrides.Color == ColorNever {
+		r.Color = ColorNone
+		r.ColorDisabled = true
+		*diags = append(*diags, diag("user.color.never", "color", "user override disabled color"))
+	}
+
+	if n.Application.RequireTTY && !r.TTY {
+		r.OutputMode = OutputPlain
+		r.Interactive = false
+		*diags = append(*diags, diag("application.require_tty", "tty", "application policy required a TTY so negotiation degraded to plain output"))
+	}
+}
+
+func (n Negotiation) applyFlags(r *Manifest, diags *[]Diagnostic) {
+	if n.Application.Unicode != nil && !*n.Application.Unicode && r.Unicode != UnicodeASCII {
+		r.Unicode = UnicodeASCII
+		*diags = append(*diags, diag("application.unicode.ascii", "unicode", "application policy forced ASCII-safe output"))
+	}
+	applyBool(diags, "reducedMotion", &r.ReducedMotion, n.Application.Motion, "application.motion.reduced", "application policy disabled nonessential motion")
+	applyBool(diags, "mouse", &r.Mouse, n.Application.Mouse, "application.mouse.disabled", "application policy disabled mouse support")
+	applyBool(diags, "alternateScreen", &r.AlternateScreen, n.Application.AlternateScreen, "application.alt.disabled", "application policy disabled alternate screen")
+	applyBool(diags, "cursorAddressing", &r.CursorAddressing, n.Application.CursorAddressing, "application.cursor.disabled", "application policy disabled cursor addressing")
+	applyBool(diags, "bracketedPaste", &r.BracketedPaste, n.Application.BracketedPaste, "application.paste.disabled", "application policy disabled bracketed paste")
+	applyBool(diags, "clipboard", &r.Clipboard, n.Application.Clipboard, "application.clipboard.disabled", "application policy disabled clipboard support")
+	applyBool(diags, "secureInput", &r.SecureInput, n.Application.SecureInput, "application.secure_input.disabled", "application policy disabled secure input")
+	applyBool(diags, "screenReader", &r.ScreenReader, n.Application.ScreenReader, "application.screen_reader.disabled", "application policy disabled screen-reader mode")
+	applyBool(diags, "coordinateFallback", &r.CoordinateFallback, n.Application.CoordinateFallback, "application.coordinate.disabled", "application policy disabled coordinate fallback")
+
+	if n.UserOverrides.Unicode != nil && !*n.UserOverrides.Unicode && r.Unicode != UnicodeASCII {
+		r.Unicode = UnicodeASCII
+		*diags = append(*diags, diag("user.unicode.ascii", "unicode", "user override forced ASCII-safe output"))
+	}
+	applyBool(diags, "reducedMotion", &r.ReducedMotion, n.UserOverrides.ReducedMotion, "user.motion.reduced", "user override disabled nonessential motion")
+	applyBool(diags, "mouse", &r.Mouse, n.UserOverrides.Mouse, "user.mouse.disabled", "user override disabled mouse support")
+	applyBool(diags, "alternateScreen", &r.AlternateScreen, n.UserOverrides.AlternateScreen, "user.alt.disabled", "user override disabled alternate screen")
+	applyBool(diags, "cursorAddressing", &r.CursorAddressing, n.UserOverrides.CursorAddressing, "user.cursor.disabled", "user override disabled cursor addressing")
+	applyBool(diags, "bracketedPaste", &r.BracketedPaste, n.UserOverrides.BracketedPaste, "user.paste.disabled", "user override disabled bracketed paste")
+	applyBool(diags, "clipboard", &r.Clipboard, n.UserOverrides.Clipboard, "user.clipboard.disabled", "user override disabled clipboard support")
+	applyBool(diags, "secureInput", &r.SecureInput, n.UserOverrides.SecureInput, "user.secure_input.disabled", "user override disabled secure input")
+	applyBool(diags, "screenReader", &r.ScreenReader, n.UserOverrides.ScreenReader, "user.screen_reader.disabled", "user override disabled screen-reader mode")
+	applyBool(diags, "coordinateFallback", &r.CoordinateFallback, n.UserOverrides.CoordinateFallback, "user.coordinate.disabled", "user override disabled coordinate fallback")
+}
+
+func (n Negotiation) applyForcedColor(r *Manifest, diags *[]Diagnostic) {
+	if n.UserOverrides.Color == ColorAlways && r.Color == ColorNone && n.Application.Color != ColorNever && n.UserOverrides.Color != ColorNever {
+		if ceiling := minColor(r.HardwareColor, maxColorPolicy(n.Application.MaxColor, r.HardwareColor)); ceiling > ColorNone && r.TTY && r.OutputMode != OutputPlain && r.OutputMode != OutputDumb {
+			r.Color = ceiling
+			r.ColorDisabled = false
+			*diags = append(*diags, diag("user.color.always", "color", "user override re-enabled color up to the negotiated ceiling"))
+		}
+	}
+}
+
+func (n Negotiation) applySecurityFlags(r *Manifest, diags *[]Diagnostic) {
+	applyBool(diags, "clipboard", &r.Clipboard, n.Security.Clipboard, "security.clipboard.denied", "security policy disabled clipboard support")
+	applyBool(diags, "secureInput", &r.SecureInput, n.Security.SecureInput, "security.secure_input.denied", "security policy disabled secure input")
+	applyBool(diags, "coordinateFallback", &r.CoordinateFallback, n.Security.CoordinateFallback, "security.coordinate.denied", "security policy disabled coordinate fallback")
+	applyBool(diags, "alternateScreen", &r.AlternateScreen, n.Security.AlternateScreen, "security.alt.denied", "security policy disabled alternate screen")
+	applyBool(diags, "bracketedPaste", &r.BracketedPaste, n.Security.BracketedPaste, "security.paste.denied", "security policy disabled bracketed paste")
+}
+
+func applyBool(diags *[]Diagnostic, field string, dst *bool, v *bool, code, msg string) {
+	if v != nil && !*v && *dst {
+		*dst = false
+		*diags = append(*diags, diag(code, field, msg))
+	}
+}
+
+func applyOutputMode(r *Manifest, diags *[]Diagnostic) {
+	if r.OutputMode == OutputMachineJSON || r.OutputMode == OutputMachineJSONL {
+		r.Color = ColorNone
+		r.Unicode = minUnicode(r.Unicode, UnicodeASCII)
+		r.CursorAddressing = false
+		r.AlternateScreen = false
+		r.Mouse = false
+		r.BracketedPaste = false
+		r.Interactive = false
+		r.CoordinateFallback = false
+		*diags = append(*diags, diag("output.machine", "outputMode", "machine output disabled interactive decoration"))
+	}
+
+	if r.ScreenReader && r.OutputMode == OutputAuto {
+		r.OutputMode = OutputAccessibleLine
+		r.CursorAddressing = false
+		r.AlternateScreen = false
+		r.Mouse = false
+		r.BracketedPaste = false
+		r.CoordinateFallback = false
+		*diags = append(*diags, diag("screen_reader.accessible_line", "screenReader", "screen-reader mode selected accessible line output"))
+	}
+
+	if !r.TTY {
+		if r.OutputMode != OutputMachineJSON && r.OutputMode != OutputMachineJSONL && r.OutputMode != OutputAccessibleLine {
+			r.OutputMode = OutputPlain
+		}
+		r.Color = ColorNone
+		r.Unicode = UnicodeASCII
+		r.CursorAddressing = false
+		r.AlternateScreen = false
+		r.Mouse = false
+		r.BracketedPaste = false
+		r.Interactive = false
+		r.CoordinateFallback = false
+		*diags = append(*diags, diag("runtime.non_tty", "tty", "non-TTY output disabled interactive terminal features"))
+	}
+
+	if r.OutputMode == OutputDumb {
+		r.Color = ColorNone
+		r.Unicode = UnicodeASCII
+		r.CursorAddressing = false
+		r.AlternateScreen = false
+		r.Mouse = false
+		r.BracketedPaste = false
+		r.CoordinateFallback = false
+		*diags = append(*diags, diag("runtime.dumb", "outputMode", "dumb terminal fallback disabled advanced terminal features"))
+	}
+
+	if r.OutputMode == OutputAccessibleLine {
+		r.CursorAddressing = false
+		r.AlternateScreen = false
+		r.Mouse = false
+		r.BracketedPaste = false
+		r.CoordinateFallback = false
+		r.ReducedMotion = true
+		*diags = append(*diags, diag("output.accessible_line", "outputMode", "accessible line output disabled redraw-dependent features"))
+	}
+}
+
+func applyViewportLimits(r *Manifest, diags *[]Diagnostic) {
+	if r.Width > 0 && r.Width < 40 {
+		*diags = append(*diags, diag("viewport.narrow.essential", "width", "viewport width limited rendering to essential content"))
+	} else if r.Width > 0 && r.Width < 60 {
+		*diags = append(*diags, diag("viewport.narrow.records", "width", "viewport width requires record-style table fallback"))
+	} else if r.Width > 0 && r.Width < 90 {
+		*diags = append(*diags, diag("viewport.narrow.single_pane", "width", "viewport width requires single-pane disclosure fallback"))
+	}
+
+	if r.HardwareColor == ColorNone {
+		r.Color = ColorNone
+	}
+	if !r.CursorAddressing {
+		r.AlternateScreen = false
+	}
+	if !r.TTY {
+		r.SecureInput = false
+	}
+}
+
+func applyClientViewport(r *Manifest, c Manifest, diags *[]Diagnostic) {
+	if c.Width > 0 && (r.Width == 0 || c.Width < r.Width) {
+		r.Width = c.Width
+		*diags = append(*diags, diag("client.viewport.width", "width", "client width limited the negotiated viewport"))
+	}
+	if c.Height > 0 && (r.Height == 0 || c.Height < r.Height) {
+		r.Height = c.Height
+		*diags = append(*diags, diag("client.viewport.height", "height", "client height limited the negotiated viewport"))
+	}
+}
+
+func (n Negotiation) recordClientLimits(r *Manifest, diags *[]Diagnostic) {
+	if r.Color != colorCeiling(n.RuntimeDetected) {
+		*diags = append(*diags, diag("client.color.ceiling", "color", "client offer reduced the available color ceiling"))
+	}
+	if !r.Mouse && n.RuntimeDetected.Mouse {
+		*diags = append(*diags, diag("client.mouse.ceiling", "mouse", "client offer disabled mouse support"))
+	}
+	if !r.CoordinateFallback && n.RuntimeDetected.CoordinateFallback {
+		*diags = append(*diags, diag("client.coordinate.ceiling", "coordinateFallback", "client offer disabled coordinate fallback"))
+	}
 }

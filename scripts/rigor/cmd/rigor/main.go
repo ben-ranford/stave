@@ -28,6 +28,10 @@ import (
 	"github.com/ben-ranford/stave/semantic"
 )
 
+const scriptsPath = "/scripts/"
+
+const writeOutputHelp = "write output to path"
+
 type goListModule struct {
 	Path    string
 	Version string
@@ -156,7 +160,7 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "public-api":
 		fs := flag.NewFlagSet("public-api", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
+		writePath := fs.String("write", "", writeOutputHelp)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -175,7 +179,7 @@ func run(ctx context.Context, args []string) error {
 		return writeOrStdout(*writePath, []byte(content))
 	case "dependency-inventory":
 		fs := flag.NewFlagSet("dependency-inventory", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
+		writePath := fs.String("write", "", writeOutputHelp)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -186,7 +190,7 @@ func run(ctx context.Context, args []string) error {
 		return writeJSON(*writePath, content)
 	case "license-inventory":
 		fs := flag.NewFlagSet("license-inventory", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
+		writePath := fs.String("write", "", writeOutputHelp)
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -197,7 +201,7 @@ func run(ctx context.Context, args []string) error {
 		return writeJSON(*writePath, content)
 	case "traceability":
 		fs := flag.NewFlagSet("traceability", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
+		writePath := fs.String("write", "", writeOutputHelp)
 		atlasOutput := fs.String("atlas-output", "", "write atlas render output")
 		atlasMatrixOutput := fs.String("atlas-matrix-output", "", "write atlas proof matrix")
 		lopperOutput := fs.String("lopper-output", "", "write lopper render output")
@@ -252,7 +256,7 @@ func renderPublicAPI(modulePath string, pkgs []goListPackage) (string, error) {
 		if pkg.ImportPath == "" || !strings.HasPrefix(pkg.ImportPath, modulePath) {
 			continue
 		}
-		if strings.Contains(pkg.ImportPath, "/internal/") || strings.Contains(pkg.ImportPath, "/cmd/") || strings.Contains(pkg.ImportPath, "/scripts/") {
+		if strings.Contains(pkg.ImportPath, "/internal/") || strings.Contains(pkg.ImportPath, "/cmd/") || strings.Contains(pkg.ImportPath, scriptsPath) {
 			continue
 		}
 
@@ -601,7 +605,7 @@ func boundaryCheck(ctx context.Context) error {
 			if strings.HasPrefix(imp, modulePath+"/cmd/") {
 				violations = append(violations, fmt.Sprintf("%s imports command package %s", pkg.ImportPath, imp))
 			}
-			if strings.HasPrefix(imp, modulePath+"/scripts/") && !strings.HasPrefix(pkg.ImportPath, modulePath+"/scripts/") {
+			if strings.HasPrefix(imp, modulePath+scriptsPath) && !strings.HasPrefix(pkg.ImportPath, modulePath+scriptsPath) {
 				violations = append(violations, fmt.Sprintf("%s imports tooling package %s", pkg.ImportPath, imp))
 			}
 			if strings.HasPrefix(pkg.ImportPath, modulePath+"/schema/") && strings.HasPrefix(imp, modulePath+"/") && !strings.HasPrefix(imp, modulePath+"/schema/") {

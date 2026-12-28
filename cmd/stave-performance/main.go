@@ -137,17 +137,7 @@ func main() {
 		host = "unknown"
 	}
 	const allocLimit = 64 << 20
-	repro := performance.Reproducibility{Invocation: append([]string(nil), os.Args...), SampleCount: *samples, Strict: *strict, GOMAXPROCS: 1}
-	if buildInfo, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range buildInfo.Settings {
-			switch setting.Key {
-			case "vcs.revision":
-				repro.VCSRevision = setting.Value
-			case "vcs.modified":
-				repro.VCSModified = setting.Value == "true"
-			}
-		}
-	}
+	repro := reproducibility(*samples, *strict)
 	report := performance.Report{GeneratedAt: time.Now().UTC(), Host: host, GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, CPUs: runtime.NumCPU(), Nodes: 10000, NodeShape: "balanced-binary", Renderer: "stave.render/v1 semantic-layout-surface-terminal", Viewport: layout.Size{Width: 120, Height: 40}, Capabilities: caps, Reproducibility: repro, AllocBytes: alloc, AllocLimit: allocLimit, AllocWithin: alloc <= allocLimit, IdleCPU: performance.MeasureIdleCPU(250 * time.Millisecond), Invariants: []string{"default max protocol line = 4 MiB", "default max semantic nodes = 100,000", "semantic fixture hash stable", "headless deterministic render variance = 0 bytes"}}
 	for _, t := range targets {
 		measurement, err := measure(t, *samples)
@@ -168,17 +158,36 @@ func main() {
 		}
 	}
 	if *strict {
-		if !report.AllocWithin {
-			fatal(fmt.Errorf("allocation budget exceeded: %d > %d", report.AllocBytes, report.AllocLimit))
-		}
-		if !report.IdleCPU.AllWithinBudget {
-			fatal(fmt.Errorf("idle CPU budget exceeded: %.3f >= %.3f", report.IdleCPU.Value, report.IdleCPU.Limit))
-		}
-		for _, measurement := range report.Measurements {
-			if !measurement.AllWithinBudget {
-				fatal(fmt.Errorf("%s exceeded budget: p95=%s limit=%s", measurement.Name, measurement.P95, measurement.Limit))
-			}
-		}
+		validateBudgets(report)
 	}
 }
 func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
+
+func validateBudgets(report performance.Report) {
+	if !report.AllocWithin {
+		fatal(fmt.Errorf("allocation budget exceeded: %d > %d", report.AllocBytes, report.AllocLimit))
+	}
+	if !report.IdleCPU.AllWithinBudget {
+		fatal(fmt.Errorf("idle CPU budget exceeded: %.3f >= %.3f", report.IdleCPU.Value, report.IdleCPU.Limit))
+	}
+	for _, measurement := range report.Measurements {
+		if !measurement.AllWithinBudget {
+			fatal(fmt.Errorf("%s exceeded budget: p95=%s limit=%s", measurement.Name, measurement.P95, measurement.Limit))
+		}
+	}
+}
+
+func reproducibility(samples int, strict bool) performance.Reproducibility {
+	repro := performance.Reproducibility{Invocation: append([]string(nil), os.Args...), SampleCount: samples, Strict: strict, GOMAXPROCS: 1}
+	if buildInfo, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range buildInfo.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				repro.VCSRevision = setting.Value
+			case "vcs.modified":
+				repro.VCSModified = setting.Value == "true"
+			}
+		}
+	}
+	return repro
+}

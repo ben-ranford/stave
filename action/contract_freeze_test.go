@@ -220,14 +220,14 @@ func TestRegistryDefinitionAccessorClonesConcurrently(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 100; j++ {
-				copy, ok := r.Definition(d.ID)
+				cloned, ok := r.Definition(d.ID)
 				if !ok {
 					t.Error("definition missing")
 					return
 				}
-				copy.InputSchema.JSON[0] = '{'
-				copy.TargetRoles[0] = "mutated"
-				copy.RequiredCaps[0] = "mutated"
+				cloned.InputSchema.JSON[0] = '{'
+				cloned.TargetRoles[0] = "mutated"
+				cloned.RequiredCaps[0] = "mutated"
 			}
 		}()
 	}

@@ -217,7 +217,7 @@ func (r *Runtime) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() {
-		if p := recover(); p != nil {
+		if recover() != nil {
 			r.diag("PANIC_RECOVERED", "human runtime panic recovered", map[string]string{"stage": "run"})
 			err = ErrRuntimePanic
 		}
@@ -228,76 +228,7 @@ func (r *Runtime) Run(ctx context.Context) (err error) {
 			err = closeErr
 		}
 	}()
-	queue := newQueue(r.opt.QueueCapacity, r.opt.Diagnostics)
-	events := r.driver.Events()
-	if events == nil {
-		if err := queue.pushStrict(shutdownEvent()); err != nil {
-			return err
-		}
-	}
-	sourceClosed := false
-	for {
-		if events != nil && !sourceClosed {
-			if err := queue.drain(ctx, events); err != nil {
-				if errors.Is(err, io.EOF) {
-					sourceClosed = true
-					if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
-						return pushErr
-					}
-				} else {
-					return err
-				}
-			}
-		}
-		for {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			ev, ok := queue.pop()
-			if !ok {
-				break
-			}
-			if e := r.routeEvent(ctx, ev); e != nil {
-				return e
-			}
-			if r.opt.Handle != nil {
-				if e := r.opt.Handle(ctx, ev); e != nil {
-					return e
-				}
-			}
-			if r.opt.Draw != nil {
-				next, patch, e := r.opt.Draw(ctx, ev)
-				if e != nil {
-					return e
-				}
-				if e = r.driver.Draw(ctx, next, patch); e != nil {
-					return e
-				}
-				r.previous = next
-			}
-			if ev.Kind == event.Shutdown {
-				return nil
-			}
-		}
-		if sourceClosed {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case ev, ok := <-events:
-			if !ok {
-				sourceClosed = true
-				if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
-					return pushErr
-				}
-				continue
-			}
-			if pushErr := queue.pushStrict(ev); pushErr != nil {
-				return pushErr
-			}
-		}
-	}
+	return r.runLoop(ctx)
 }
 
 // routeEvent provides the production human path for keymap/focus ownership.
@@ -537,4 +468,92 @@ func shutdownEvent() event.Event {
 		panic(err)
 	}
 	return ev
+}
+
+func (r *Runtime) processEvent(ctx context.Context, ev event.Event) error {
+	if e := r.routeEvent(ctx, ev); e != nil {
+		return e
+	}
+	if r.opt.Handle != nil {
+		if e := r.opt.Handle(ctx, ev); e != nil {
+			return e
+		}
+	}
+	if r.opt.Draw != nil {
+		next, patch, e := r.opt.Draw(ctx, ev)
+		if e != nil {
+			return e
+		}
+		if e = r.driver.Draw(ctx, next, patch); e != nil {
+			return e
+		}
+		r.previous = next
+	}
+	return nil
+}
+
+func (r *Runtime) processQueue(ctx context.Context, queue *queue) (bool, error) {
+	for {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		ev, ok := queue.pop()
+		if !ok {
+			break
+		}
+		if err := r.processEvent(ctx, ev); err != nil {
+			return false, err
+		}
+		if ev.Kind == event.Shutdown {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *Runtime) runLoop(ctx context.Context) error {
+	queue := newQueue(r.opt.QueueCapacity, r.opt.Diagnostics)
+	events := r.driver.Events()
+	if events == nil {
+		if err := queue.pushStrict(shutdownEvent()); err != nil {
+			return err
+		}
+	}
+	sourceClosed := false
+	for {
+		if events != nil && !sourceClosed {
+			if err := queue.drain(ctx, events); err != nil {
+				if errors.Is(err, io.EOF) {
+					sourceClosed = true
+					if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
+						return pushErr
+					}
+				} else {
+					return err
+				}
+			}
+		}
+		shutdown, err := r.processQueue(ctx, queue)
+		if err != nil || shutdown {
+			return err
+		}
+		if sourceClosed {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-events:
+			if !ok {
+				sourceClosed = true
+				if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
+					return pushErr
+				}
+				continue
+			}
+			if pushErr := queue.pushStrict(ev); pushErr != nil {
+				return pushErr
+			}
+		}
+	}
 }

@@ -19,20 +19,32 @@ func TestValidateRejectsInvalidTitleAndEmptyRenderedSections(t *testing.T) {
 	if err := validate("bug: wrong type", "bug/42", fixture(t, "completed.html"), identity{}); err == nil || !strings.Contains(err.Error(), "Conventional Commit") {
 		t.Fatalf("invalid title error = %v", err)
 	}
-	if err := validate("ci: add metadata check", "ci/metadata", fixture(t, "empty-links.html"), identity{}); err == nil || !strings.Contains(err.Error(), `section "Summary"`) {
+	if err := validate("ci: add metadata check", "ci/metadata", `<h2>Summary</h2>
+<p><a href=""></a></p>
+<h2>Validation</h2>
+<p><a href=""></a></p>
+<h2>Release Notes</h2>
+<p><a href=""></a></p>`, identity{}); err == nil || !strings.Contains(err.Error(), `section "Summary"`) {
 		t.Fatalf("empty links accepted as content: %v", err)
 	}
 }
 
 func TestValidateRequiresRenderedH2Elements(t *testing.T) {
-	err := validate("fix: parser", "fix/parser", fixture(t, "hidden-headings.html"), identity{})
+	err := validate("fix: parser", "fix/parser", `<!-- <h2>Summary</h2><p>hidden</p> -->
+<pre>&lt;h2&gt;Validation&lt;/h2&gt;
+hidden</pre>
+<h2>Release Notes</h2><p>Completed.</p>
+`, identity{})
 	if err == nil || !strings.Contains(err.Error(), `section "Summary"`) || !strings.Contains(err.Error(), `section "Validation"`) {
 		t.Fatalf("comments or preformatted heading text was accepted: %v", err)
 	}
 }
 
 func TestValidateRejectsEmptyRenderedContainers(t *testing.T) {
-	err := validate("fix: parser", "fix/parser", fixture(t, "empty-containers.html"), identity{})
+	err := validate("fix: parser", "fix/parser", `<h2>Summary</h2><blockquote></blockquote>
+<h2>Validation</h2><ul><li></li></ul><hr>
+<h2>Release Notes</h2><p><a href=""></a></p>
+`, identity{})
 	if err == nil || !strings.Contains(err.Error(), `section "Summary"`) || !strings.Contains(err.Error(), `section "Validation"`) || !strings.Contains(err.Error(), `section "Release Notes"`) {
 		t.Fatalf("empty rendered containers were accepted: %v", err)
 	}
@@ -51,7 +63,12 @@ func TestValidateCountsRenderedImagesWithNonEmptySources(t *testing.T) {
 }
 
 func TestValidateRejectsEmptyAndCommentedRenderedImages(t *testing.T) {
-	err := validate("docs: screenshots", "docs/screenshots", fixture(t, "empty-images.html"), identity{})
+	err := validate("docs: screenshots", "docs/screenshots", `<h2>Summary</h2>
+<p><a target="_blank" rel="noopener noreferrer" href=""><img src="" alt="" style="max-width: 100%;"></a></p>
+<h2>Validation</h2>
+
+<h2>Release Notes</h2>
+<p><a target="_blank" rel="noopener noreferrer" href=""><img src="" style="max-width: 100%;"></a></p>`, identity{})
 	if err == nil || !strings.Contains(err.Error(), `section "Summary"`) || !strings.Contains(err.Error(), `section "Validation"`) || !strings.Contains(err.Error(), `section "Release Notes"`) {
 		t.Fatalf("empty or commented images were accepted: %v", err)
 	}

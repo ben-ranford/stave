@@ -12,6 +12,8 @@ import (
 	"github.com/ben-ranford/stave/internal/canonical"
 )
 
+const effectExecutionFailed = "effect execution failed"
+
 const (
 	SchemaVersion = "stave.effect/v1"
 	IDAlgorithm   = "stave-effect-id-v1"
@@ -243,7 +245,7 @@ func sanitizeErrorText(value string) string {
 		}
 	}
 	if len(runes) == 0 {
-		return "effect execution failed"
+		return effectExecutionFailed
 	}
 	return string(runes)
 }
@@ -332,36 +334,11 @@ func (e *Executor) runBatch(batchID uint64, batchCtx context.Context, calls []Ca
 		close(results)
 	}()
 
-	switch e.delivery {
-	case CompletionOrder:
-		var completionIndex uint32
-		for outcome := range results {
-			outcome.CompletionIndex = completionIndex
-			completionIndex++
-			if err := sink(outcome.Event()); err != nil {
-				e.reportSinkError(err)
-				return
-			}
-		}
-	default:
-		pending := map[uint32]Outcome{}
-		next := uint32(0)
-		for outcome := range results {
-			pending[outcome.Ordinal] = outcome
-			for {
-				ready, ok := pending[next]
-				if !ok {
-					break
-				}
-				delete(pending, next)
-				if err := sink(ready.Event()); err != nil {
-					e.reportSinkError(err)
-					return
-				}
-				next++
-			}
-		}
+	if e.delivery == CompletionOrder {
+		e.deliverCompletionOrder(results, sink)
+		return
 	}
+	e.deliverDeclarationOrder(results, sink)
 }
 
 func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
@@ -382,17 +359,16 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 	defer stopParent()
 	if call.Spec.Timeout > 0 {
 		deadlineCtx, deadlineCancel := context.WithTimeout(ctx, call.Spec.Timeout)
-		oldCancel := cancel
+		defer deadlineCancel()
 		ctx = deadlineCtx
-		cancel = func() { deadlineCancel(); oldCancel() }
 	}
 	defer cancel()
 
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if recover() != nil {
 			out.Status = StatusFailed
 			out.Value = nil
-			out.Error = "effect execution failed"
+			out.Error = effectExecutionFailed
 		}
 	}()
 
@@ -418,7 +394,7 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 	}
 	out.Value = nil
 	if call.Spec.Sensitive {
-		out.Error = "effect execution failed"
+		out.Error = effectExecutionFailed
 	} else {
 		out.Error = err.Error()
 	}
@@ -463,4 +439,36 @@ func cloneAny(value any) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (e *Executor) deliverCompletionOrder(results <-chan Outcome, sink Sink) {
+	var completionIndex uint32
+	for outcome := range results {
+		outcome.CompletionIndex = completionIndex
+		completionIndex++
+		if err := sink(outcome.Event()); err != nil {
+			e.reportSinkError(err)
+			return
+		}
+	}
+}
+
+func (e *Executor) deliverDeclarationOrder(results <-chan Outcome, sink Sink) {
+	pending := map[uint32]Outcome{}
+	next := uint32(0)
+	for outcome := range results {
+		pending[outcome.Ordinal] = outcome
+		for {
+			ready, ok := pending[next]
+			if !ok {
+				break
+			}
+			delete(pending, next)
+			if err := sink(ready.Event()); err != nil {
+				e.reportSinkError(err)
+				return
+			}
+			next++
+		}
+	}
 }

@@ -26,45 +26,9 @@ func ValidateTree(root semantic.Node) []Failure {
 			out = append(out, Failure{path, "unique-node-id", "duplicate node ID"})
 		}
 		seen[n.ID()] = true
-		if n.Flags().Focusable && strings.TrimSpace(n.Name()) == "" {
-			out = append(out, Failure{path, "accessible-name", "focusable node has no name"})
-		}
-		if n.Flags().Focusable && !n.Flags().Visible {
-			out = append(out, Failure{path, "focus-state", "hidden node cannot be focusable"})
-		}
-		if n.Flags().Focusable && n.Flags().Disabled {
-			out = append(out, Failure{path, "focus-state", "disabled node cannot be focusable"})
-		}
-		if interactiveRole(n.Role()) && len(n.Actions()) == 0 {
-			out = append(out, Failure{path, "action-parity", "interactive node has no typed action"})
-		}
-		if n.Flags().Sensitive && n.Value().Text != "" {
-			out = append(out, Failure{path, "secret-redaction", "sensitive value contains text"})
-		}
-		if n.Role() == "table" {
-			validateTable(n, path, &out)
-		}
-		if fieldRole(n.Role()) && n.Metadata()["invalid"] == "true" && !hasRelation(n, "error-message") {
-			out = append(out, Failure{path, "field-error-relation", "invalid field lacks error-message relation"})
-		}
-		if n.Role() == "form" {
-			validateForm(n, path, &out)
-		}
-		if n.Role() == "progressbar" && n.Metadata()["indeterminate"] != "true" && n.Metadata()["total"] == "" {
-			out = append(out, Failure{path, "progress-value", "determinate progress lacks total"})
-		}
-		if n.Role() == "dialog" && len(n.Actions()) == 0 {
-			out = append(out, Failure{path, "dialog-close", "dialog has no close/cancel action"})
-		}
-		if n.Role() == "dialog" {
-			validateDialog(n, path, &out)
-		}
-		if n.Metadata()["recordFallback"] == "disclosure" && n.Role() == "group" {
-			validateMasterDetail(n, path, &out)
-		}
-		if n.Metadata()["recordFallback"] != "" && n.Metadata()["recordFallback"] != "disclosure" {
-			out = append(out, Failure{path, "record-fallback", "unsupported record fallback"})
-		}
+		validateNodeAccessibility(n, path, &out)
+		validateNodeStructure(n, path, &out)
+		validateNodeNavigation(n, path, &out)
 		for _, c := range n.Children() {
 			walk(c, path)
 		}
@@ -127,15 +91,7 @@ func validateTable(n semantic.Node, path string, out *[]Failure) {
 		if row.Metadata()["rowKey"] == "" {
 			*out = append(*out, Failure{path, "stable-row-key", "row key missing"})
 		}
-		for _, cell := range row.Children() {
-			if cell.Role() != "cell" {
-				*out = append(*out, Failure{path, "table-cell", "row child is not cell"})
-				continue
-			}
-			if !targetsKnownRelation(cell, "labelled-by", headerIDs) {
-				*out = append(*out, Failure{path, "table-cell-header", "cell lacks labelled-by column header relation"})
-			}
-		}
+		validateTableCells(row, path, headerIDs, out)
 	}
 }
 
@@ -314,19 +270,83 @@ func validateAuthority(tree semantic.Node, registry *action.Registry, km keymap.
 	var failures []Failure
 	var walk func(semantic.Node)
 	walk = func(n semantic.Node) {
-		for _, ref := range n.Actions() {
-			id := action.ID(ref.ID)
-			if !manifestIDs[id] {
-				failures = append(failures, Failure{Path: n.ID().String(), Rule: "action-registry-authority", Detail: string(ref.ID)})
-			}
-			if !bindings[id] {
-				failures = append(failures, Failure{Path: n.ID().String(), Rule: "keymap-binding-authority", Detail: string(ref.ID)})
-			}
-		}
+		validateNodeAuthority(n, manifestIDs, bindings, &failures)
 		for _, child := range n.Children() {
 			walk(child)
 		}
 	}
 	walk(tree)
 	return failures
+}
+
+func validateNodeAccessibility(n semantic.Node, path string, out *[]Failure) {
+	if n.Flags().Focusable && strings.TrimSpace(n.Name()) == "" {
+		*out = append(*out, Failure{path, "accessible-name", "focusable node has no name"})
+	}
+	if n.Flags().Focusable && !n.Flags().Visible {
+		*out = append(*out, Failure{path, "focus-state", "hidden node cannot be focusable"})
+	}
+	if n.Flags().Focusable && n.Flags().Disabled {
+		*out = append(*out, Failure{path, "focus-state", "disabled node cannot be focusable"})
+	}
+	if interactiveRole(n.Role()) && len(n.Actions()) == 0 {
+		*out = append(*out, Failure{path, "action-parity", "interactive node has no typed action"})
+	}
+	if n.Flags().Sensitive && n.Value().Text != "" {
+		*out = append(*out, Failure{path, "secret-redaction", "sensitive value contains text"})
+	}
+}
+
+func validateNodeStructure(n semantic.Node, path string, out *[]Failure) {
+	if n.Role() == "table" {
+		validateTable(n, path, out)
+	}
+	if fieldRole(n.Role()) && n.Metadata()["invalid"] == "true" && !hasRelation(n, "error-message") {
+		*out = append(*out, Failure{path, "field-error-relation", "invalid field lacks error-message relation"})
+	}
+	if n.Role() == "form" {
+		validateForm(n, path, out)
+	}
+	if n.Role() == "progressbar" && n.Metadata()["indeterminate"] != "true" && n.Metadata()["total"] == "" {
+		*out = append(*out, Failure{path, "progress-value", "determinate progress lacks total"})
+	}
+}
+
+func validateNodeNavigation(n semantic.Node, path string, out *[]Failure) {
+	if n.Role() == "dialog" && len(n.Actions()) == 0 {
+		*out = append(*out, Failure{path, "dialog-close", "dialog has no close/cancel action"})
+	}
+	if n.Role() == "dialog" {
+		validateDialog(n, path, out)
+	}
+	if n.Metadata()["recordFallback"] == "disclosure" && n.Role() == "group" {
+		validateMasterDetail(n, path, out)
+	}
+	if n.Metadata()["recordFallback"] != "" && n.Metadata()["recordFallback"] != "disclosure" {
+		*out = append(*out, Failure{path, "record-fallback", "unsupported record fallback"})
+	}
+}
+
+func validateTableCells(row semantic.Node, path string, headerIDs map[semantic.NodeID]bool, out *[]Failure) {
+	for _, cell := range row.Children() {
+		if cell.Role() != "cell" {
+			*out = append(*out, Failure{path, "table-cell", "row child is not cell"})
+			continue
+		}
+		if !targetsKnownRelation(cell, "labelled-by", headerIDs) {
+			*out = append(*out, Failure{path, "table-cell-header", "cell lacks labelled-by column header relation"})
+		}
+	}
+}
+
+func validateNodeAuthority(n semantic.Node, manifestIDs, bindings map[action.ID]bool, failures *[]Failure) {
+	for _, ref := range n.Actions() {
+		id := action.ID(ref.ID)
+		if !manifestIDs[id] {
+			*failures = append(*failures, Failure{Path: n.ID().String(), Rule: "action-registry-authority", Detail: string(ref.ID)})
+		}
+		if !bindings[id] {
+			*failures = append(*failures, Failure{Path: n.ID().String(), Rule: "keymap-binding-authority", Detail: string(ref.ID)})
+		}
+	}
 }

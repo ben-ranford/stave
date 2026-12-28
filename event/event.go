@@ -214,14 +214,7 @@ func (e Event) Validate() error {
 	}
 	switch e.Kind {
 	case Key:
-		payload, ok := e.Payload.(KeyPayload)
-		if !ok {
-			return errors.New("key event requires KeyPayload")
-		}
-		if err := validateKeyPayload(payload); err != nil {
-			return err
-		}
-		return validateTextFields(append([]string{payload.Key}, payload.Modifiers...)...)
+		return validateKeyEvent(e.Payload)
 	case Text:
 		payload, ok := e.Payload.(TextPayload)
 		if !ok {
@@ -229,75 +222,20 @@ func (e Event) Validate() error {
 		}
 		return validateText(payload.Text)
 	case Resize:
-		payload, ok := e.Payload.(ResizePayload)
-		if !ok {
-			return errors.New("resize event requires ResizePayload")
-		}
-		if payload.Width < 0 || payload.Height < 0 {
-			return errors.New("resize dimensions must be non-negative")
-		}
-		if payload.Width > MaxViewportDimension || payload.Height > MaxViewportDimension {
-			return errors.New("resize dimensions exceed supported bounds")
-		}
-		return nil
+		return validateResizeEvent(e.Payload)
 	case Pointer:
-		payload, ok := e.Payload.(PointerPayload)
-		if !ok {
-			return errors.New("pointer event requires PointerPayload")
-		}
-		if strings.TrimSpace(payload.SourceID) == "" {
-			return errors.New("pointer sourceId is required")
-		}
-		fields := append([]string{payload.SourceID, payload.Phase}, payload.Buttons...)
-		return validateTextFields(fields...)
+		return validatePointerEvent(e.Payload)
 	case Focus, Blur, Tick, Cancel, Shutdown:
 		if e.Payload != nil {
 			return fmt.Errorf("%s event must not carry a payload", e.Kind)
 		}
 		return nil
 	case ActionInvoked:
-		payload, ok := e.Payload.(ActionInvokedPayload)
-		if !ok {
-			return errors.New("action_invoked event requires ActionInvokedPayload")
-		}
-		if strings.TrimSpace(payload.CallID) == "" || strings.TrimSpace(payload.ActionID) == "" {
-			return errors.New("action_invoked requires callId and actionId")
-		}
-		if err := validateTextFields(payload.CallID, payload.ActionID); err != nil {
-			return err
-		}
-		if payload.Target != nil {
-			if err := validateText(payload.Target.NodeID); err != nil {
-				return err
-			}
-		}
-		return nil
+		return validateActionInvokedEvent(e.Payload)
 	case EffectResult:
-		payload, ok := e.Payload.(EffectResultPayload)
-		if !ok {
-			return errors.New("effect_result event requires EffectResultPayload")
-		}
-		if strings.TrimSpace(payload.CallID) == "" || strings.TrimSpace(payload.Status) == "" {
-			return errors.New("effect_result requires callId and status")
-		}
-		return validateTextFields(payload.CallID, payload.Status, payload.Lane, payload.Error)
+		return validateEffectResultEvent(e.Payload)
 	case Diagnostic:
-		payload, ok := e.Payload.(DiagnosticPayload)
-		if !ok {
-			return errors.New("diagnostic event requires DiagnosticPayload")
-		}
-		if strings.TrimSpace(payload.Code) == "" || strings.TrimSpace(payload.Message) == "" {
-			return errors.New("diagnostic requires code and message")
-		}
-		if err := validateTextFields(payload.Code, payload.Message); err != nil {
-			return err
-		}
-		for k, v := range payload.SafeContext {
-			if err := validateTextFields(k, v); err != nil {
-				return err
-			}
-		}
-		return nil
+		return validateDiagnosticEvent(e.Payload)
 	case SecureInput:
 		payload, ok := e.Payload.(SecureInputPayload)
 		if !ok || payload.Handle.ID == "" {
@@ -533,6 +471,92 @@ func validateText(value string) error {
 	}
 	if strings.ContainsAny(value, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f") {
 		return errors.New("payload text contains control characters")
+	}
+	return nil
+}
+
+func validateKeyEvent(value any) error {
+	payload, ok := value.(KeyPayload)
+	if !ok {
+		return errors.New("key event requires KeyPayload")
+	}
+	if err := validateKeyPayload(payload); err != nil {
+		return err
+	}
+	return validateTextFields(append([]string{payload.Key}, payload.Modifiers...)...)
+}
+
+func validateResizeEvent(value any) error {
+	payload, ok := value.(ResizePayload)
+	if !ok {
+		return errors.New("resize event requires ResizePayload")
+	}
+	if payload.Width < 0 || payload.Height < 0 {
+		return errors.New("resize dimensions must be non-negative")
+	}
+	if payload.Width > MaxViewportDimension || payload.Height > MaxViewportDimension {
+		return errors.New("resize dimensions exceed supported bounds")
+	}
+	return nil
+}
+
+func validatePointerEvent(value any) error {
+	payload, ok := value.(PointerPayload)
+	if !ok {
+		return errors.New("pointer event requires PointerPayload")
+	}
+	if strings.TrimSpace(payload.SourceID) == "" {
+		return errors.New("pointer sourceId is required")
+	}
+	fields := append([]string{payload.SourceID, payload.Phase}, payload.Buttons...)
+	return validateTextFields(fields...)
+}
+
+func validateActionInvokedEvent(value any) error {
+	payload, ok := value.(ActionInvokedPayload)
+	if !ok {
+		return errors.New("action_invoked event requires ActionInvokedPayload")
+	}
+	if strings.TrimSpace(payload.CallID) == "" || strings.TrimSpace(payload.ActionID) == "" {
+		return errors.New("action_invoked requires callId and actionId")
+	}
+	if err := validateTextFields(payload.CallID, payload.ActionID); err != nil {
+		return err
+	}
+	if payload.Target != nil {
+		if err := validateText(payload.Target.NodeID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateEffectResultEvent(value any) error {
+	payload, ok := value.(EffectResultPayload)
+	if !ok {
+		return errors.New("effect_result event requires EffectResultPayload")
+	}
+	if strings.TrimSpace(payload.CallID) == "" || strings.TrimSpace(payload.Status) == "" {
+		return errors.New("effect_result requires callId and status")
+	}
+	return validateTextFields(payload.CallID, payload.Status, payload.Lane, payload.Error)
+}
+
+func validateDiagnosticEvent(value any) error {
+	payload, ok := value.(DiagnosticPayload)
+	if !ok {
+		return errors.New("diagnostic event requires DiagnosticPayload")
+	}
+	if strings.TrimSpace(payload.Code) == "" || strings.TrimSpace(payload.Message) == "" {
+		return errors.New("diagnostic requires code and message")
+	}
+	if err := validateTextFields(payload.Code, payload.Message); err != nil {
+		return err
+	}
+	for k, v := range payload.SafeContext {
+		if err := validateTextFields(k, v); err != nil {
+			return err
+		}
 	}
 	return nil
 }

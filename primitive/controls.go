@@ -8,6 +8,12 @@ import (
 	"github.com/ben-ranford/stave/semantic"
 )
 
+const selectOptionLabel = "Select option"
+
+const setValueAction = "set-value"
+
+const setValueLabel = "Set value"
+
 func Status(o Options, text string) (semantic.Node, error) {
 	o.Kind = nonempty(o.Kind, "status")
 	o.StyleRole = nonempty(o.StyleRole, "status-neutral")
@@ -85,7 +91,7 @@ func Input(i InputOptions) (semantic.Node, error) {
 	}
 	if !i.ReadOnly {
 		i.Actions = ensureAction(i.Actions, Action("edit", "Edit", true))
-		i.Actions = ensureAction(i.Actions, Action("set-value", "Set value", false))
+		i.Actions = ensureAction(i.Actions, Action(setValueAction, setValueLabel, false))
 		if i.Multiline {
 			i.Actions = ensureAction(i.Actions, Action("submit", "Submit", false))
 		}
@@ -143,7 +149,7 @@ func Checkbox(c CheckboxOptions, label string) (semantic.Node, error) {
 	c.Focusable = !c.Disabled
 	c.Name = nonempty(c.Name, label)
 	c.Actions = ensureAction(c.Actions, Action("toggle", "Toggle", true))
-	c.Actions = ensureAction(c.Actions, Action("set-value", "Set value", false))
+	c.Actions = ensureAction(c.Actions, Action(setValueAction, setValueLabel, false))
 	c.Metadata = cloneMeta(c.Metadata)
 	c.Metadata["checked"] = strconv.FormatBool(c.Checked)
 	c.Metadata["required"] = strconv.FormatBool(c.Required)
@@ -189,8 +195,8 @@ func Select(s SelectOptions) (semantic.Node, error) {
 	s.Kind = nonempty(s.Kind, "select")
 	s.Focusable = !s.ReadOnly && !s.Disabled
 	s.Actions = ensureAction(s.Actions, Action("open", "Open", true))
-	s.Actions = ensureAction(s.Actions, Action("select_option", "Select option", false))
-	s.Actions = ensureAction(s.Actions, Action("set-value", "Set value", false))
+	s.Actions = ensureAction(s.Actions, Action("select_option", selectOptionLabel, false))
+	s.Actions = ensureAction(s.Actions, Action(setValueAction, setValueLabel, false))
 	s.Metadata = cloneMeta(s.Metadata)
 	s.Metadata["placeholder"] = s.Placeholder
 	s.Metadata["readonly"] = strconv.FormatBool(s.ReadOnly)
@@ -217,7 +223,7 @@ func Select(s SelectOptions) (semantic.Node, error) {
 			Name:      nonempty(choice.Name, choice.Key),
 			Focusable: !choice.Disabled,
 			Disabled:  choice.Disabled,
-			Actions:   []semantic.ActionRef{Action("select_option", "Select option", true)},
+			Actions:   []semantic.ActionRef{Action("select_option", selectOptionLabel, true)},
 			Metadata: map[string]string{
 				"optionKey": choice.Key,
 				"selected":  strconv.FormatBool(choice.Selected),
@@ -270,7 +276,7 @@ func RadioGroup(r RadioGroupOptions) (semantic.Node, error) {
 			Name:      nonempty(choice.Name, choice.Key),
 			Focusable: !choice.Disabled,
 			Disabled:  choice.Disabled,
-			Actions:   []semantic.ActionRef{Action("select_option", "Select option", true)},
+			Actions:   []semantic.ActionRef{Action("select_option", selectOptionLabel, true)},
 			Metadata: map[string]string{
 				"optionKey": choice.Key,
 				"selected":  strconv.FormatBool(choice.Selected),

@@ -8,6 +8,10 @@ import (
 	"github.com/ben-ranford/stave/semantic"
 )
 
+const retireRouteLabel = "Retire route"
+
+const inspectRouteLabel = "Inspect route"
+
 func buildScenario(name string, events int) (semantic.Node, error) {
 	title, err := primitive.Heading(options(name, "title", "Atlas"), "Atlas control deck")
 	if err != nil {
@@ -57,16 +61,16 @@ func readyScenario(view string) (semantic.Node, error) {
 		return semantic.Node{}, err
 	}
 	inspect, err := primitive.Button(primitive.Options{
-		Namespace: "atlas", View: view, Entity: "inspect", Name: "Inspect route",
-		Actions: []semantic.ActionRef{{ID: semantic.ActionID(InspectAction), Label: "Inspect route", Default: true}},
-	}, "Inspect route")
+		Namespace: "atlas", View: view, Entity: "inspect", Name: inspectRouteLabel,
+		Actions: []semantic.ActionRef{{ID: semantic.ActionID(InspectAction), Label: inspectRouteLabel, Default: true}},
+	}, inspectRouteLabel)
 	if err != nil {
 		return semantic.Node{}, err
 	}
 	retire, err := primitive.Button(primitive.Options{
-		Namespace: "atlas", View: view, Entity: "retire", Name: "Retire route", StyleRole: "status-failure",
-		Actions: []semantic.ActionRef{{ID: semantic.ActionID(RetireAction), Label: "Retire route", Default: true}},
-	}, "Retire route")
+		Namespace: "atlas", View: view, Entity: "retire", Name: retireRouteLabel, StyleRole: "status-failure",
+		Actions: []semantic.ActionRef{{ID: semantic.ActionID(RetireAction), Label: retireRouteLabel, Default: true}},
+	}, retireRouteLabel)
 	if err != nil {
 		return semantic.Node{}, err
 	}
@@ -170,8 +174,8 @@ func modalScenario(view string) (semantic.Node, error) {
 		return semantic.Node{}, err
 	}
 	modal, err := primitive.Modal(primitive.Options{
-		Namespace: "atlas", View: view, Entity: "modal", Name: "Retire route",
-		Actions: []semantic.ActionRef{{ID: semantic.ActionID(RetireAction), Label: "Retire route", Default: true}},
+		Namespace: "atlas", View: view, Entity: "modal", Name: retireRouteLabel,
+		Actions: []semantic.ActionRef{{ID: semantic.ActionID(RetireAction), Label: retireRouteLabel, Default: true}},
 	}, prompt)
 	if err != nil {
 		return semantic.Node{}, err

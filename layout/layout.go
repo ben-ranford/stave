@@ -345,29 +345,17 @@ func (s *engineState) intrinsicSize(info *nodeInfo) Size {
 	policy := width.Policy{TabWidth: s.options.TabWidth, InvalidWidth: width.DefaultPolicy.InvalidWidth, EmojiWide: width.DefaultPolicy.EmojiWide}
 	name := info.node.Name()
 	value := info.node.Value()
-	measuredWidth := 0
 	nameWidth, plainName := plainASCIIWidth(name)
 	valueWidth, plainValue := plainASCIIWidth(value.Text)
-	if plainName && plainValue {
-		measuredWidth = nameWidth
-		if value.HasValue && !value.Redacted && value.Text != "" {
-			if name != "" {
-				measuredWidth += 2
-			}
-			measuredWidth += valueWidth
-		}
-	} else if strings.ContainsAny(name, "\t\n\r") || strings.ContainsAny(value.Text, "\t\n\r") {
+	hasValue := value.HasValue && !value.Redacted && value.Text != ""
+	var measuredWidth int
+	switch {
+	case plainName && plainValue:
+		measuredWidth = joinedWidth(name, nameWidth, valueWidth, hasValue)
+	case strings.ContainsAny(name, "\t\n\r") || strings.ContainsAny(value.Text, "\t\n\r"):
 		measuredWidth = policy.StringWidth(width.NormalizeTabs(nodeLine(info.node), s.options.TabWidth))
-	} else {
-		if name != "" {
-			measuredWidth = policy.StringWidth(name)
-		}
-		if value.HasValue && !value.Redacted && value.Text != "" {
-			if name != "" {
-				measuredWidth += 2
-			}
-			measuredWidth += policy.StringWidth(value.Text)
-		}
+	default:
+		measuredWidth = joinedWidth(name, policy.StringWidth(name), policy.StringWidth(value.Text), hasValue)
 	}
 	if measuredWidth == 0 {
 		measuredWidth = policy.StringWidth(string(info.node.Role()))
@@ -507,7 +495,7 @@ func (s *engineState) measureGrid(ctx context.Context, info *nodeInfo, constrain
 	return clampSize(applyExplicit(info.meta, Size{Width: totalWidth, Height: totalHeight}), constraints, info.meta), nil
 }
 
-func (s *engineState) arrangeNode(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect, depth int) error {
+func (s *engineState) arrangeNode(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect, depth int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -570,7 +558,7 @@ func (s *engineState) arrangeNode(ctx context.Context, plan *Plan, info *nodeInf
 	}
 }
 
-func (s *engineState) arrangeFlexLike(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect, horizontal bool) error {
+func (s *engineState) arrangeFlexLike(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect, horizontal bool) error {
 	sizes := allocateFlex(info.children, rect, info.meta, horizontal)
 	cursorX, cursorY := rect.X, rect.Y
 	for i, child := range info.children {
@@ -590,7 +578,7 @@ func (s *engineState) arrangeFlexLike(ctx context.Context, plan *Plan, info *nod
 	return nil
 }
 
-func (s *engineState) arrangeStack(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect) error {
+func (s *engineState) arrangeStack(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect) error {
 	y := rect.Y
 	for i, child := range info.children {
 		if i > 0 {
@@ -606,7 +594,7 @@ func (s *engineState) arrangeStack(ctx context.Context, plan *Plan, info *nodeIn
 	return nil
 }
 
-func (s *engineState) arrangeOverlay(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect) error {
+func (s *engineState) arrangeOverlay(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect) error {
 	for _, child := range overlayChildren(info.children) {
 		if err := s.arrangeNode(ctx, plan, child, rect, clip, 0); err != nil {
 			return err
@@ -615,7 +603,7 @@ func (s *engineState) arrangeOverlay(ctx context.Context, plan *Plan, info *node
 	return nil
 }
 
-func (s *engineState) arrangeInset(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect) error {
+func (s *engineState) arrangeInset(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect) error {
 	content := insetRect(rect, info.meta.inset)
 	if content.Width == 0 || content.Height == 0 {
 		return nil
@@ -623,7 +611,7 @@ func (s *engineState) arrangeInset(ctx context.Context, plan *Plan, info *nodeIn
 	return s.arrangeStack(ctx, plan, info, content, intersect(clip, content))
 }
 
-func (s *engineState) arrangeConditional(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect) error {
+func (s *engineState) arrangeConditional(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect) error {
 	active := activeChildren(info, info.meta)
 	if len(active) == 0 {
 		return nil
@@ -631,7 +619,7 @@ func (s *engineState) arrangeConditional(ctx context.Context, plan *Plan, info *
 	return s.arrangeNode(ctx, plan, active[0], rect, clip, 0)
 }
 
-func (s *engineState) arrangeGrid(ctx context.Context, plan *Plan, info *nodeInfo, rect Rect, clip Rect) error {
+func (s *engineState) arrangeGrid(ctx context.Context, plan *Plan, info *nodeInfo, rect, clip Rect) error {
 	cols := info.meta.columns
 	if len(cols) == 0 {
 		cols = []track{{kind: "fr", weight: 1}}
@@ -701,16 +689,7 @@ func allocateFlex(children []*nodeInfo, rect Rect, meta nodeMeta, horizontal boo
 		share := leftover * child.meta.flex / flexTotal
 		sizes[i] += share
 	}
-	consumed := sum(sizes)
-	for consumed < available && len(sizes) > 0 {
-		for i, child := range children {
-			if child.meta.flex <= 0 || consumed >= available {
-				continue
-			}
-			sizes[i]++
-			consumed++
-		}
-	}
+	distributeFlexRemainder(sizes, available, children)
 	return sizes
 }
 
@@ -743,16 +722,7 @@ func allocateTracks(cols []track, widthValue, gap int, children []*nodeInfo) []i
 		}
 		widths[i] = leftover * max(1, col.weight) / fracWeight
 	}
-	consumed := sum(widths)
-	for consumed < available {
-		for i, col := range cols {
-			if col.kind != "fr" || consumed >= available {
-				continue
-			}
-			widths[i]++
-			consumed++
-		}
-	}
+	distributeTrackRemainder(widths, available, cols)
 	return widths
 }
 
@@ -771,65 +741,10 @@ func parseMeta(n semantic.Node) nodeMeta {
 	if n.MetadataLen() == 0 {
 		return meta
 	}
-	if n.MetadataLen() > 0 {
-		n.RangeMetadata(func(key, value string) bool {
-			switch key {
-			case "layout.kind":
-				meta.kind = strings.ToLower(strings.TrimSpace(value))
-			case "kind":
-				if meta.kind == "stack" || meta.kind == "leaf" {
-					meta.kind = strings.ToLower(strings.TrimSpace(value))
-				}
-			case "layout.direction":
-				meta.direction = strings.ToLower(strings.TrimSpace(value))
-			case "direction":
-				if meta.direction == "vertical" {
-					meta.direction = strings.ToLower(strings.TrimSpace(value))
-				}
-			case "layout.gap":
-				meta.gap = atoi(value)
-			case "gap":
-				if meta.gap == 0 {
-					meta.gap = atoi(value)
-				}
-			case "layout.flex":
-				meta.flex = max(0, atoi(value))
-			case "layout.minWidth":
-				meta.minWidth = max(0, atoi(value))
-			case "layout.maxWidth":
-				meta.maxWidth = max(0, atoi(value))
-			case "layout.minHeight":
-				meta.minHeight = max(0, atoi(value))
-			case "layout.maxHeight":
-				meta.maxHeight = max(0, atoi(value))
-			case "layout.scrollX":
-				meta.scrollX = max(0, atoi(value))
-			case "layout.scrollY":
-				meta.scrollY = max(0, atoi(value))
-			case "layout.z":
-				meta.z = atoi(value)
-			case "layout.columns":
-				meta.columns = parseTracks(value)
-			case "layout.active":
-				meta.activeIndex = atoi(value)
-			case "layout.when":
-				meta.when = strings.TrimSpace(value)
-			case "layout.case":
-				meta.caseValue = strings.TrimSpace(value)
-			case "layout.inset", "layout.padding", "padding":
-				meta.inset = parseInsets(value)
-			case "layout.insetTop", "layout.paddingTop":
-				meta.inset.Top = max(0, atoi(value))
-			case "layout.insetRight", "layout.paddingRight":
-				meta.inset.Right = max(0, atoi(value))
-			case "layout.insetBottom", "layout.paddingBottom":
-				meta.inset.Bottom = max(0, atoi(value))
-			case "layout.insetLeft", "layout.paddingLeft":
-				meta.inset.Left = max(0, atoi(value))
-			}
-			return true
-		})
-	}
+	n.RangeMetadata(func(key, value string) bool {
+		applyMetadata(&meta, key, value)
+		return true
+	})
 	if meta.kind == "row" {
 		meta.direction = "horizontal"
 	}
@@ -1103,4 +1018,97 @@ func clampNonNegative(v int) int {
 		return 0
 	}
 	return v
+}
+
+func joinedWidth(name string, nameWidth, valueWidth int, hasValue bool) int {
+	if !hasValue {
+		return nameWidth
+	}
+	if name != "" {
+		nameWidth += 2
+	}
+	return nameWidth + valueWidth
+}
+
+func distributeFlexRemainder(sizes []int, available int, children []*nodeInfo) {
+	consumed := sum(sizes)
+	for consumed < available && len(sizes) > 0 {
+		for i, child := range children {
+			if child.meta.flex <= 0 || consumed >= available {
+				continue
+			}
+			sizes[i]++
+			consumed++
+		}
+	}
+}
+
+func distributeTrackRemainder(widths []int, available int, cols []track) {
+	consumed := sum(widths)
+	for consumed < available {
+		for i, col := range cols {
+			if col.kind != "fr" || consumed >= available {
+				continue
+			}
+			widths[i]++
+			consumed++
+		}
+	}
+}
+
+func applyMetadata(meta *nodeMeta, key, value string) {
+	switch key {
+	case "layout.kind":
+		meta.kind = strings.ToLower(strings.TrimSpace(value))
+	case "kind":
+		if meta.kind == "stack" || meta.kind == "leaf" {
+			meta.kind = strings.ToLower(strings.TrimSpace(value))
+		}
+	case "layout.direction":
+		meta.direction = strings.ToLower(strings.TrimSpace(value))
+	case "direction":
+		if meta.direction == "vertical" {
+			meta.direction = strings.ToLower(strings.TrimSpace(value))
+		}
+	case "layout.gap":
+		meta.gap = atoi(value)
+	case "gap":
+		if meta.gap == 0 {
+			meta.gap = atoi(value)
+		}
+	case "layout.flex":
+		meta.flex = max(0, atoi(value))
+	case "layout.minWidth":
+		meta.minWidth = max(0, atoi(value))
+	case "layout.maxWidth":
+		meta.maxWidth = max(0, atoi(value))
+	case "layout.minHeight":
+		meta.minHeight = max(0, atoi(value))
+	case "layout.maxHeight":
+		meta.maxHeight = max(0, atoi(value))
+	case "layout.scrollX":
+		meta.scrollX = max(0, atoi(value))
+	case "layout.scrollY":
+		meta.scrollY = max(0, atoi(value))
+	case "layout.z":
+		meta.z = atoi(value)
+	case "layout.columns":
+		meta.columns = parseTracks(value)
+	case "layout.active":
+		meta.activeIndex = atoi(value)
+	case "layout.when":
+		meta.when = strings.TrimSpace(value)
+	case "layout.case":
+		meta.caseValue = strings.TrimSpace(value)
+	case "layout.inset", "layout.padding", "padding":
+		meta.inset = parseInsets(value)
+	case "layout.insetTop", "layout.paddingTop":
+		meta.inset.Top = max(0, atoi(value))
+	case "layout.insetRight", "layout.paddingRight":
+		meta.inset.Right = max(0, atoi(value))
+	case "layout.insetBottom", "layout.paddingBottom":
+		meta.inset.Bottom = max(0, atoi(value))
+	case "layout.insetLeft", "layout.paddingLeft":
+		meta.inset.Left = max(0, atoi(value))
+	}
 }

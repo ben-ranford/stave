@@ -544,10 +544,8 @@ func selectMapping(matches []Mapping) (Mapping, error) {
 	tied := false
 	for _, mapping := range matches[1:] {
 		switch {
-		case mapping.Binding.Scope != "" && best.Binding.Scope == "":
-			best = mapping
-			tied = false
-		case mapping.Binding.Scope == best.Binding.Scope && mapping.Binding.Priority > best.Binding.Priority:
+		case mapping.Binding.Scope != "" && best.Binding.Scope == "",
+			mapping.Binding.Scope == best.Binding.Scope && mapping.Binding.Priority > best.Binding.Priority:
 			best = mapping
 			tied = false
 		case mapping.Binding.Scope == best.Binding.Scope && mapping.Binding.Priority == best.Binding.Priority:
@@ -587,7 +585,7 @@ func normalizeSequence(sequence []input.KeyChord) []input.KeyChord {
 	return out
 }
 
-func compareSequence(pending []input.KeyChord, binding []input.KeyChord) int {
+func compareSequence(pending, binding []input.KeyChord) int {
 	if len(pending) > len(binding) {
 		return 1
 	}

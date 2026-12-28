@@ -7,7 +7,9 @@ const test = require('node:test');
 
 const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/queue-me.yml'), 'utf8');
 const condition = workflow.match(/^    if: >-\n([\s\S]*?)^    runs-on:/m)?.[1];
-assert.ok(condition, 'queue advance job condition is missing');
+test('queue advance job declares a condition', () => {
+  assert.ok(condition, 'queue advance job condition is missing');
+});
 
 function evaluate(eventName, ref, event = {}) {
   const github = {

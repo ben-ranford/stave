@@ -21,6 +21,8 @@ import (
 	"github.com/ben-ranford/stave/semantic"
 )
 
+const actionInvokeMethod = "stave.action.invoke"
+
 type SnapshotProvider func(context.Context) (any, uint64, string, error)
 type SnapshotPatchProvider func(context.Context, uint64) (any, uint64, string, error)
 type SnapshotEnvelope struct {
@@ -341,7 +343,7 @@ func (s *Server) Serve(ctx context.Context, in io.ReadCloser, out io.Writer) err
 			continue
 		}
 		reserved := false
-		if r.Method == "stave.action.invoke" {
+		if r.Method == actionInvokeMethod {
 			if e := s.reserveCall(ctx, r); e != nil {
 				if len(r.ID) > 0 {
 					_ = write(protocol.Response{JSONRPC: protocol.JSONRPC, ID: r.ID, Error: protocol.Errorf(protocol.InvalidParams, "%s", e)})
@@ -639,7 +641,7 @@ func (s *Server) handle(parent context.Context, r protocol.Request) protocol.Res
 		}
 		resp.Result = s.opt.Actions.Manifest()
 		return resp
-	case "stave.action.invoke":
+	case actionInvokeMethod:
 		return s.invoke(parent, r, resp, fail)
 	case "stave.action.confirm":
 		return s.confirm(parent, r, resp, fail)
@@ -694,7 +696,7 @@ func (s *Server) handleSafely(parent context.Context, r protocol.Request) (resp 
 		if recover() != nil {
 			s.observe(parent, "runtime.callback_panic", map[string]string{"method": safeIdentifier(r.Method)})
 			resp = protocol.Response{JSONRPC: protocol.JSONRPC, ID: r.ID, Error: protocol.Errorf(protocol.InternalError, "internal callback failure")}
-			if r.Method == "stave.action.invoke" {
+			if r.Method == actionInvokeMethod {
 				s.releaseReservedCall(r)
 			}
 		}

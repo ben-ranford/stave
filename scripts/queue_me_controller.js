@@ -101,7 +101,7 @@ async function getCurrentPull(github, owner, repo, number) {
 
 function workflowRunID(outputText) {
   if (typeof outputText !== 'string') return null;
-  const match = outputText.match(/^stave-pr-metadata-run\/v1:([1-9]\d*)$/);
+  const match = /^stave-pr-metadata-run\/v1:([1-9]\d*)$/.exec(outputText);
   if (!match) return null;
   const runID = Number(match[1]);
   return Number.isSafeInteger(runID) && runID > 0 ? runID : null;
@@ -550,11 +550,12 @@ async function mergeQueuedPull({
     const rebaseSummary = update.rebased
       ? `Rebased \`${shortSHA(candidate.head.sha)}\` to \`${shortSHA(update.headSHA)}\` on current \`${defaultBranch}\`.`
       : `Head \`${shortSHA(update.headSHA)}\` already contains current \`${defaultBranch}\`.`;
-    const mergeSummary = result === 'merged'
-      ? 'All repository requirements were satisfied, so GitHub squash-merged it.'
-      : result === 'auto-merge-disabled'
-        ? 'An existing automatic merge request was disabled; the queue will retry after repository requirements are clean.'
-        : 'Automatic merge remains disabled while GitHub repository requirements are pending.';
+    let mergeSummary = 'Automatic merge remains disabled while GitHub repository requirements are pending.';
+    if (result === 'merged') {
+      mergeSummary = 'All repository requirements were satisfied, so GitHub squash-merged it.';
+    } else if (result === 'auto-merge-disabled') {
+      mergeSummary = 'An existing automatic merge request was disabled; the queue will retry after repository requirements are clean.';
+    }
     await syncStatusComment(
       github,
       owner,

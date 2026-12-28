@@ -14,7 +14,9 @@ type Event struct {
 type Observer interface{ Observe(context.Context, Event) }
 type Nop struct{}
 
-func (Nop) Observe(context.Context, Event) {}
+func (Nop) Observe(context.Context, Event) {
+	// Nop deliberately discards observations when no observer is configured.
+}
 
 type Func func(context.Context, Event)
 
