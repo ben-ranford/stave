@@ -20,28 +20,32 @@ type programModel struct{ Count int }
 
 func TestProgramComposesProductionSession(t *testing.T) {
 	type valueKey struct{}
-	parent := context.WithValue(context.Background(), valueKey{}, "caller")
+	parent, cancel := context.WithDeadline(context.WithValue(context.Background(), valueKey{}, "caller"), time.Now().Add(time.Minute))
+	defer cancel()
 	reducerContexts := make(chan context.Context, 1)
 	viewContexts := make(chan context.Context, 2)
 	program := Program[programModel]{
 		Initial: programModel{},
-		Reduce: func(ctx ReduceContext, model programModel, ev event.Event) (programModel, []effect.Request, error) {
+		Reduce: func(ctx context.Context, metadata ReduceContext, model programModel, ev event.Event) (programModel, []effect.Request, error) {
 			reducerContexts <- ctx
+			if metadata.SessionID != "program-test" || metadata.Sequence == 0 {
+				t.Error("reducer metadata was not resolved")
+			}
 			if ev.Kind == event.Key {
 				model.Count++
 			}
 			return model, nil, nil
 		},
-		View: func(ctx ViewContext, model programModel) (semantic.Tree, error) {
+		View: func(ctx context.Context, metadata ViewContext, model programModel) (semantic.Tree, error) {
 			viewContexts <- ctx
-			if ctx.Theme.HashString() == "" || ctx.SessionID != "program-test" {
+			if metadata.Theme.HashString() == "" || metadata.SessionID != "program-test" {
 				t.Fatal("view context was not resolved")
 			}
 			root, err := primitive.Text(primitive.Options{Namespace: "test", View: "main", Entity: "count", Name: "Count"}, fmt.Sprintf("%d", model.Count))
 			if err != nil {
 				return semantic.Tree{}, err
 			}
-			return semantic.NewTree(max(1, ctx.Revision), root)
+			return semantic.NewTree(max(1, metadata.Revision), root)
 		},
 		Theme: programTheme(t),
 	}
@@ -66,16 +70,16 @@ func TestProgramComposesProductionSession(t *testing.T) {
 	if prepared.Capabilities.Color != capability.ColorNone || prepared.Theme.HashString() == "" {
 		t.Fatalf("unexpected resolved program environment: %+v", prepared.Capabilities)
 	}
-	assertCallbackContexts(t, valueKey{}, <-viewContexts, <-reducerContexts, <-viewContexts)
+	assertCallbackContexts(t, parent, valueKey{}, <-viewContexts, <-reducerContexts, <-viewContexts)
 
 }
 
 func TestProgramRejectsUnregisteredSemanticActions(t *testing.T) {
 	program := Program[int]{
-		Reduce: func(_ ReduceContext, model int, _ event.Event) (int, []effect.Request, error) {
+		Reduce: func(_ context.Context, _ ReduceContext, model int, _ event.Event) (int, []effect.Request, error) {
 			return model, nil, nil
 		},
-		View: func(ctx ViewContext, _ int) (semantic.Tree, error) {
+		View: func(_ context.Context, ctx ViewContext, _ int) (semantic.Tree, error) {
 			button, err := primitive.Button(primitive.Options{Namespace: "test", View: "main", Entity: "save", Name: "Save"}, "Save")
 			if err != nil {
 				return semantic.Tree{}, err
@@ -119,21 +123,14 @@ func programTheme(t testing.TB) theme.Theme {
 	}
 }
 
-func TestProgramContextsSupportNamedContextLiterals(t *testing.T) {
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Minute))
-	defer cancel()
-	for _, wrapper := range []context.Context{ReduceContext{Context: ctx}, ViewContext{Context: ctx}} {
-		deadline, ok := wrapper.Deadline()
-		want, _ := ctx.Deadline()
-		if !ok || !deadline.Equal(want) || wrapper.Done() != ctx.Done() {
-			t.Fatal("embedded context did not retain deadline and cancellation")
-		}
-	}
-}
-
-func assertCallbackContexts(t *testing.T, key any, callbacks ...context.Context) {
+func assertCallbackContexts(t *testing.T, parent context.Context, key any, callbacks ...context.Context) {
 	t.Helper()
+	wantDeadline, _ := parent.Deadline()
 	for _, callback := range callbacks {
+		deadline, ok := callback.Deadline()
+		if !ok || !deadline.Equal(wantDeadline) {
+			t.Fatal("caller deadline was lost")
+		}
 		if callback.Value(key) != "caller" {
 			t.Fatal("caller context value was lost")
 		}

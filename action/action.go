@@ -699,7 +699,7 @@ func validateValueKind(v any, m map[string]any, path string) error {
 	return nil
 }
 
-func validateObjectValue(x map[string]any, m map[string]any, path string) error {
+func validateObjectValue(x, m map[string]any, path string) error {
 	if err := validateRequiredValue(x, m, path); err != nil {
 		return err
 	}

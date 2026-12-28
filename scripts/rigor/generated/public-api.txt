@@ -5,11 +5,11 @@ module github.com/ben-ranford/stave
 method (Program[M]) NewSession(ctx context.Context, opts SessionOptions) (*Prepared[M], error)
 type Prepared[M any] struct { Session *session.Session[M]; Actions *action.Registry; Capabilities capability.Manifest; Theme theme.Resolved; Config config.Config }
 type Program[M any] struct { Initial M; Reduce Reducer[M]; View View[M]; Actions *action.Registry; Theme theme.Theme; Config config.Config; Capabilities capability.Policy; Effects effect.Options; Observer observer.Observer; ModelPolicy state.ModelPolicy[M] }
-type ReduceContext struct { context.Context; SessionID string; Sequence uint64; Revision uint64 }
-type Reducer[M any] func(ReduceContext, M, event.Event) (M, []effect.Request, error)
+type ReduceContext struct { SessionID string; Sequence uint64; Revision uint64 }
+type Reducer[M any] func(context.Context, ReduceContext, M, event.Event) (M, []effect.Request, error)
 type SessionOptions struct { SessionID string; RuntimeDetected capability.Manifest; ClientOffered capability.Manifest; ClientPresent bool; UserOverrides capability.Overrides; Security capability.SecurityPolicy; Viewport layout.Size }
-type ViewContext struct { context.Context; SessionID string; Revision uint64; Capabilities capability.Manifest; Theme theme.Resolved; Viewport layout.Size }
-type View[M any] func(ViewContext, M) (semantic.Tree, error)
+type ViewContext struct { SessionID string; Revision uint64; Capabilities capability.Manifest; Theme theme.Resolved; Viewport layout.Size }
+type View[M any] func(context.Context, ViewContext, M) (semantic.Tree, error)
 
 [github.com/ben-ranford/stave/action]
 const ActionNotFound Code = "ACTION_NOT_FOUND"

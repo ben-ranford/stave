@@ -22,12 +22,12 @@ func (r *Rig) Program(scenario string) (stave.Program[Model], error) {
 	}
 	return stave.Program[Model]{
 		Initial: Model{Scenario: scenario},
-		Reduce: func(_ stave.ReduceContext, current Model, incoming event.Event) (Model, []effect.Request, error) {
+		Reduce: func(_ context.Context, _ stave.ReduceContext, current Model, incoming event.Event) (Model, []effect.Request, error) {
 			current.Events++
 			current.LastEvent = string(incoming.Kind)
 			return current, nil, nil
 		},
-		View: func(ctx stave.ViewContext, model Model) (semantic.Tree, error) {
+		View: func(_ context.Context, ctx stave.ViewContext, model Model) (semantic.Tree, error) {
 			root, err := buildScenario(model.Scenario, model.Events)
 			if err != nil {
 				return semantic.Tree{}, err

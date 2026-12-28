@@ -21,19 +21,15 @@ import (
 	"github.com/ben-ranford/stave/theme"
 )
 
-// ReduceContext is the immutable framework context for one reducer call.
-// Its embedded context is valid only during that invocation.
+// ReduceContext describes the immutable framework metadata for one reducer call.
 type ReduceContext struct {
-	context.Context
 	SessionID string
 	Sequence  uint64
 	Revision  uint64
 }
 
 // ViewContext describes the resolved, immutable environment for a view call.
-// Its embedded context is valid only during that invocation.
 type ViewContext struct {
-	context.Context
 	SessionID    string
 	Revision     uint64
 	Capabilities capability.Manifest
@@ -41,8 +37,11 @@ type ViewContext struct {
 	Viewport     layout.Size
 }
 
-type Reducer[M any] func(ReduceContext, M, event.Event) (M, []effect.Request, error)
-type View[M any] func(ViewContext, M) (semantic.Tree, error)
+// Reducer receives a context scoped to one invocation, followed by its metadata.
+type Reducer[M any] func(context.Context, ReduceContext, M, event.Event) (M, []effect.Request, error)
+
+// View receives a context scoped to one invocation, followed by its metadata.
+type View[M any] func(context.Context, ViewContext, M) (semantic.Tree, error)
 
 // Program is the production composition root. It owns no adapter-specific
 // dependencies: human, agent, SSH, and optional UI stacks compose around the
@@ -129,8 +128,7 @@ func (p Program[M]) NewSession(ctx context.Context, opts SessionOptions) (*Prepa
 	lastRevision.Store(1)
 	viewport := layout.Size{Width: manifest.Width, Height: manifest.Height}
 	view := func(viewCtx context.Context, model M) (session.ViewResult, error) {
-		tree, err := p.View(ViewContext{
-			Context:      viewCtx,
+		tree, err := p.View(viewCtx, ViewContext{
 			SessionID:    opts.SessionID,
 			Revision:     lastRevision.Load(),
 			Capabilities: manifest.Clone(),
@@ -147,7 +145,7 @@ func (p Program[M]) NewSession(ctx context.Context, opts SessionOptions) (*Prepa
 	}
 	reduce := func(reduceCtx context.Context, model M, ev event.Event) (M, []effect.Request, error) {
 		lastRevision.Store(max(1, ev.Revision))
-		return p.Reduce(ReduceContext{Context: reduceCtx, SessionID: opts.SessionID, Sequence: ev.Sequence, Revision: ev.Revision}, model, ev)
+		return p.Reduce(reduceCtx, ReduceContext{SessionID: opts.SessionID, Sequence: ev.Sequence, Revision: ev.Revision}, model, ev)
 	}
 	cfgHash := config.Hash(cfg)
 	effectOpts := p.Effects

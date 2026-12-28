@@ -18,8 +18,8 @@ Keep a Changelog and Stave uses Semantic Versioning.
   `render.RenderContext` and `render.RenderSelectedContext`.
 - Group drawing metadata for surface text and grapheme placement in
   `surface.TextOptions`.
-- Embed the per-callback context in `ReduceContext` and `ViewContext`
-  while retaining existing callback signatures and context methods.
+- Pass a per-callback `context.Context` as the first argument to reducers
+  and views. `ReduceContext` and `ViewContext` retain the framework metadata.
 - See [prerelease API migration](docs/prerelease-api-migration.md) for exact
   call-site changes.
 

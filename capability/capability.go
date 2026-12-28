@@ -502,7 +502,7 @@ func (n Negotiation) applySecurityFlags(r *Manifest, diags *[]Diagnostic) {
 	applyBool(diags, "bracketedPaste", &r.BracketedPaste, n.Security.BracketedPaste, "security.paste.denied", "security policy disabled bracketed paste")
 }
 
-func applyBool(diags *[]Diagnostic, field string, dst *bool, v *bool, code, msg string) {
+func applyBool(diags *[]Diagnostic, field string, dst, v *bool, code, msg string) {
 	if v != nil && !*v && *dst {
 		*dst = false
 		*diags = append(*diags, diag(code, field, msg))
