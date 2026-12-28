@@ -5,6 +5,13 @@ Keep a Changelog and Stave uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- Pin the current CI and release toolchain to Go 1.27.5, which includes the
+  standard-library fix for GO-2026-7038. Use golangci-lint v2.14.0 for
+  compatibility with the patched Go export format. The minimum-version test
+  lane remains.
+
 ### Changed
 
 - Move caller-owned rendering contexts from `render.Request.Context` to

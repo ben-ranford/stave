@@ -7,7 +7,7 @@ tool_bin_dir="${cache_root}/bin"
 tmp_root="${cache_root}/tmp"
 generated_dir="${repo_root}/scripts/rigor/generated"
 
-golangci_lint_version="${GOLANGCI_LINT_VERSION:-v2.13.1}"
+golangci_lint_version="${GOLANGCI_LINT_VERSION:-v2.14.0}"
 actionlint_version="${ACTIONLINT_VERSION:-v1.7.7}"
 govulncheck_version="$(tr -d '[:space:]' < "${repo_root}/.govulncheck-version")"
 
