@@ -106,35 +106,7 @@ func TestTraceabilityMatrix(t *testing.T) {
 	seen := make(map[string]map[string]int, len(expected))
 
 	for _, e := range got.Entries {
-		if strings.TrimSpace(e.ID) == "" {
-			t.Fatal("entry id must not be blank")
-		}
-		if strings.TrimSpace(e.Category) == "" {
-			t.Fatalf("entry %s category must not be blank", e.ID)
-		}
-		ids, ok := expected[e.Category]
-		if !ok {
-			t.Fatalf("entry %s has unknown category %q", e.ID, e.Category)
-		}
-		if !slices.Contains(ids, e.ID) {
-			t.Fatalf("entry %s is not expected in category %s", e.ID, e.Category)
-		}
-		if strings.TrimSpace(e.Title) == "" {
-			t.Fatalf("entry %s title must not be blank", e.ID)
-		}
-		if strings.TrimSpace(e.SourceRef) == "" {
-			t.Fatalf("entry %s sourceRef must not be blank", e.ID)
-		}
-		requireStrings(t, e.ID, "plannedPackageAPI", e.PlannedPackageAPI)
-		requireEvidenceStrings(t, e.ID, "verificationArtifacts", e.VerificationArtifacts)
-		requireEvidenceStrings(t, e.ID, "documentationEvidence", e.DocumentationEvidence)
-		if !slices.Contains(allowedStatus, e.Status) {
-			t.Fatalf("entry %s has invalid status %q", e.ID, e.Status)
-		}
-		if !slices.Contains(allowedMilestones, e.Milestone) {
-			t.Fatalf("entry %s has invalid milestone %q", e.ID, e.Milestone)
-		}
-
+		validateMatrixEntry(t, e, expected, allowedStatus, allowedMilestones)
 		if seen[e.Category] == nil {
 			seen[e.Category] = map[string]int{}
 		}
@@ -144,13 +116,7 @@ func TestTraceabilityMatrix(t *testing.T) {
 		}
 	}
 
-	for category, ids := range expected {
-		for _, id := range ids {
-			if seen[category][id] != 1 {
-				t.Fatalf("missing entry %s in category %s", id, category)
-			}
-		}
-	}
+	assertMatrixCoverage(t, expected, seen)
 
 	md, err := os.ReadFile(filepath.Join(".", "TRACEABILITY.md"))
 	if err != nil {
@@ -321,14 +287,7 @@ func validateCommandEvidence(t *testing.T, id, field, value string) {
 	fields := strings.Fields(value)
 	for i, fieldValue := range fields {
 		if fieldValue == "go" && i+1 < len(fields) && (fields[i+1] == "run" || fields[i+1] == "test" || fields[i+1] == "build" || fields[i+1] == "vet") {
-			for _, arg := range fields[i+2:] {
-				if strings.Contains(arg, "...") {
-					continue
-				}
-				if strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
-					requireRepoLocalPath(t, id, field, arg)
-				}
-			}
+			validateCommandArgs(t, id, field, fields[i+2:])
 			return
 		}
 		if fieldValue == "make" {
@@ -370,4 +329,61 @@ func requireRepoLocalPath(t *testing.T, id, field, value string) {
 			t.Fatalf("entry %s %s references missing function %s::%s", id, field, value, symbol)
 		}
 	}
+}
+
+func validateMatrixEntry(t *testing.T, e entry, expected map[string][]string, allowedStatus, allowedMilestones []string) {
+	t.Helper()
+	if strings.TrimSpace(e.ID) == "" {
+		t.Fatal("entry id must not be blank")
+	}
+	if strings.TrimSpace(e.Category) == "" {
+		t.Fatalf("entry %s category must not be blank", e.ID)
+	}
+	ids, ok := expected[e.Category]
+	if !ok {
+		t.Fatalf("entry %s has unknown category %q", e.ID, e.Category)
+	}
+	if !slices.Contains(ids, e.ID) {
+		t.Fatalf("entry %s is not expected in category %s", e.ID, e.Category)
+	}
+	if strings.TrimSpace(e.Title) == "" {
+		t.Fatalf("entry %s title must not be blank", e.ID)
+	}
+	if strings.TrimSpace(e.SourceRef) == "" {
+		t.Fatalf("entry %s sourceRef must not be blank", e.ID)
+	}
+	requireStrings(t, e.ID, "plannedPackageAPI", e.PlannedPackageAPI)
+	requireEvidenceStrings(t, e.ID, "verificationArtifacts", e.VerificationArtifacts)
+	requireEvidenceStrings(t, e.ID, "documentationEvidence", e.DocumentationEvidence)
+	if !slices.Contains(allowedStatus, e.Status) {
+		t.Fatalf("entry %s has invalid status %q", e.ID, e.Status)
+	}
+	if !slices.Contains(allowedMilestones, e.Milestone) {
+		t.Fatalf("entry %s has invalid milestone %q", e.ID, e.Milestone)
+	}
+
+}
+
+func validateCommandArgs(t *testing.T, id, field string, args []string) {
+	t.Helper()
+	for _, arg := range args {
+		if strings.Contains(arg, "...") {
+			continue
+		}
+		if strings.HasPrefix(arg, "./") || strings.HasPrefix(arg, "../") {
+			requireRepoLocalPath(t, id, field, arg)
+		}
+	}
+}
+
+func assertMatrixCoverage(t *testing.T, expected map[string][]string, seen map[string]map[string]int) {
+	t.Helper()
+	for category, ids := range expected {
+		for _, id := range ids {
+			if seen[category][id] != 1 {
+				t.Fatalf("missing entry %s in category %s", id, category)
+			}
+		}
+	}
+
 }

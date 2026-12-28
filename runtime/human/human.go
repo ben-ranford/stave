@@ -514,23 +514,16 @@ func (r *Runtime) processQueue(ctx context.Context, queue *queue) (bool, error) 
 func (r *Runtime) runLoop(ctx context.Context) error {
 	queue := newQueue(r.opt.QueueCapacity, r.opt.Diagnostics)
 	events := r.driver.Events()
-	if events == nil {
-		if err := queue.pushStrict(shutdownEvent()); err != nil {
-			return err
-		}
+	if err := enqueueInitialShutdown(queue, events); err != nil {
+		return err
 	}
 	sourceClosed := false
 	for {
-		if events != nil && !sourceClosed {
-			if err := queue.drain(ctx, events); err != nil {
-				if errors.Is(err, io.EOF) {
-					sourceClosed = true
-					if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
-						return pushErr
-					}
-				} else {
-					return err
-				}
+		if !sourceClosed && events != nil {
+			var err error
+			sourceClosed, err = drainSource(ctx, queue, events)
+			if err != nil {
+				return err
 			}
 		}
 		shutdown, err := r.processQueue(ctx, queue)
@@ -540,20 +533,36 @@ func (r *Runtime) runLoop(ctx context.Context) error {
 		if sourceClosed {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case ev, ok := <-events:
-			if !ok {
-				sourceClosed = true
-				if pushErr := queue.pushStrict(shutdownEvent()); pushErr != nil {
-					return pushErr
-				}
-				continue
-			}
-			if pushErr := queue.pushStrict(ev); pushErr != nil {
-				return pushErr
-			}
+		sourceClosed, err = waitForSource(ctx, queue, events)
+		if err != nil {
+			return err
 		}
 	}
+}
+
+func drainSource(ctx context.Context, queue *queue, events <-chan event.Event) (bool, error) {
+	err := queue.drain(ctx, events)
+	if errors.Is(err, io.EOF) {
+		return true, queue.pushStrict(shutdownEvent())
+	}
+	return false, err
+}
+
+func waitForSource(ctx context.Context, queue *queue, events <-chan event.Event) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case ev, ok := <-events:
+		if !ok {
+			return true, queue.pushStrict(shutdownEvent())
+		}
+		return false, queue.pushStrict(ev)
+	}
+}
+
+func enqueueInitialShutdown(queue *queue, events <-chan event.Event) error {
+	if events == nil {
+		return queue.pushStrict(shutdownEvent())
+	}
+	return nil
 }

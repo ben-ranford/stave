@@ -70,7 +70,6 @@ type Options[M any] struct {
 
 type Session[M any] struct {
 	mu               sync.RWMutex
-	ctx              context.Context
 	cancel           context.CancelFunc
 	reduce           Reducer[M]
 	view             View[M]
@@ -113,7 +112,6 @@ func New[M any](ctx context.Context, opts Options[M]) (*Session[M], error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 
 	s := &Session[M]{
-		ctx:              sessionCtx,
 		cancel:           cancel,
 		reduce:           opts.Reduce,
 		view:             opts.View,
@@ -129,7 +127,7 @@ func New[M any](ctx context.Context, opts Options[M]) (*Session[M], error) {
 		publication:      make(chan struct{}),
 	}
 
-	initialState, viewDiagnostics, err := s.renderState(opts.SessionID, opts.Initial, 0, 0, opts)
+	initialState, viewDiagnostics, err := s.renderState(sessionCtx, opts.SessionID, opts.Initial, 0, 0, opts)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -148,8 +146,8 @@ func New[M any](ctx context.Context, opts Options[M]) (*Session[M], error) {
 	s.lifecycle = LifecycleRunning
 	s.transcript = replay.NewTranscript(initialState.SessionID, initialState.Versions, checkpoint)
 
-	go s.loop()
-	go s.admitEffects()
+	go s.loop(sessionCtx)
+	go s.admitEffects(sessionCtx)
 	return s, nil
 }
 
@@ -291,7 +289,7 @@ func (s *Session[M]) Close() {
 	<-s.loopDone
 }
 
-func (s *Session[M]) loop() {
+func (s *Session[M]) loop(ctx context.Context) {
 	defer close(s.loopDone)
 	defer func() {
 		s.mu.Lock()
@@ -303,15 +301,15 @@ func (s *Session[M]) loop() {
 		s.mu.Unlock()
 	}()
 	for {
-		ev, ok := s.queue.pop(s.ctx)
+		ev, ok := s.queue.pop(ctx)
 		if !ok {
 			return
 		}
-		s.handleEventSafely(ev)
+		s.handleEventSafely(ctx, ev)
 	}
 }
 
-func (s *Session[M]) handleEventSafely(ev event.Event) {
+func (s *Session[M]) handleEventSafely(ctx context.Context, ev event.Event) {
 	defer func() {
 		if recover() != nil {
 			s.mu.RLock()
@@ -320,10 +318,10 @@ func (s *Session[M]) handleEventSafely(ev event.Event) {
 			s.rejectEvent(current, ev.WithAccepted(current.Sequence+1, current.Revision), "INTERNAL_PANIC", "session callback failed", nil)
 		}
 	}()
-	s.handleEvent(ev)
+	s.handleEvent(ctx, ev)
 }
 
-func (s *Session[M]) handleEvent(raw event.Event) {
+func (s *Session[M]) handleEvent(ctx context.Context, raw event.Event) {
 	s.mu.RLock()
 	current := s.current
 	s.mu.RUnlock()
@@ -335,7 +333,7 @@ func (s *Session[M]) handleEvent(raw event.Event) {
 	}
 
 	accepted := raw.WithAccepted(current.Sequence+1, current.Revision)
-	reduceCtx, reduceCancel := withOptionalTimeout(s.ctx, s.reduceTimeout)
+	reduceCtx, reduceCancel := withOptionalTimeout(ctx, s.reduceTimeout)
 	nextModel, requests, reduceErr := s.reduce(reduceCtx, reducerInput, accepted)
 	reduceCancel()
 	if reduceErr != nil {
@@ -361,7 +359,7 @@ func (s *Session[M]) handleEvent(raw event.Event) {
 		}
 	}()
 
-	rendered, viewDiagnostics, err := s.renderState(current.SessionID, nextModel, accepted.Sequence, current.Revision, Options[M]{
+	rendered, viewDiagnostics, err := s.renderState(ctx, current.SessionID, nextModel, accepted.Sequence, current.Revision, Options[M]{
 		ConfigHash:   current.ConfigHash,
 		ThemeHash:    current.ThemeHash,
 		WidthPolicy:  current.WidthPolicy,
@@ -524,23 +522,23 @@ func (s *Session[M]) finishEffectAdmission(raw event.Event, admission effectAdmi
 // admitEffects owns the only pending admission retry loop. A published
 // declaration has already reserved capacity in effectAdmissions, so it stays
 // durable until admitted or session shutdown cancels the pending queue.
-func (s *Session[M]) admitEffects() {
+func (s *Session[M]) admitEffects(ctx context.Context) {
 	defer s.beginClose()
 	for {
-		calls, ok := s.effectAdmissions.next(s.ctx)
+		calls, ok := s.effectAdmissions.next(ctx)
 		if !ok {
 			return
 		}
 		resultHandoff := make(chan struct{})
 		enqueueResult := func(ev event.Event) error {
 			<-resultHandoff
-			return s.enqueueInternalEvent(ev)
+			return s.enqueueInternalEvent(ctx, ev)
 		}
 		for {
-			if s.ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			err := s.effects.Deliver(s.ctx, calls, enqueueResult)
+			err := s.effects.Deliver(ctx, calls, enqueueResult)
 			if err == nil {
 				s.effectAdmissions.release()
 				close(resultHandoff)
@@ -548,7 +546,7 @@ func (s *Session[M]) admitEffects() {
 			}
 			if errors.Is(err, effect.ErrBackpressure) {
 				select {
-				case <-s.ctx.Done():
+				case <-ctx.Done():
 					return
 				case <-time.After(time.Millisecond):
 				}
@@ -563,7 +561,7 @@ func (s *Session[M]) admitEffects() {
 	}
 }
 
-func (s *Session[M]) enqueueInternalEvent(ev event.Event) error {
+func (s *Session[M]) enqueueInternalEvent(ctx context.Context, ev event.Event) error {
 	for {
 		overflowEpisode, err := s.queue.push(ev)
 		if overflowEpisode {
@@ -572,7 +570,7 @@ func (s *Session[M]) enqueueInternalEvent(ev event.Event) error {
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, ErrSessionClosed) || errors.Is(s.ctx.Err(), context.Canceled) {
+		if errors.Is(err, ErrSessionClosed) || errors.Is(ctx.Err(), context.Canceled) {
 			s.addTransientDiagnostic("LATE_EFFECT_RESULT", "late effect result discarded", safeEffectContext(ev))
 			return ErrSessionClosed
 		}
@@ -580,7 +578,7 @@ func (s *Session[M]) enqueueInternalEvent(ev event.Event) error {
 			return err
 		}
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			s.addTransientDiagnostic("LATE_EFFECT_RESULT", "late effect result discarded", safeEffectContext(ev))
 			return ErrSessionClosed
 		case <-time.After(time.Millisecond):
@@ -588,12 +586,12 @@ func (s *Session[M]) enqueueInternalEvent(ev event.Event) error {
 	}
 }
 
-func (s *Session[M]) renderState(sessionID string, model M, sequence, revision uint64, opts Options[M]) (state.State[M], []Diagnostic, error) {
+func (s *Session[M]) renderState(ctx context.Context, sessionID string, model M, sequence, revision uint64, opts Options[M]) (state.State[M], []Diagnostic, error) {
 	viewModel, err := s.modelPolicyClone(model)
 	if err != nil {
 		return state.State[M]{}, nil, err
 	}
-	viewCtx, viewCancel := withOptionalTimeout(s.ctx, s.viewTimeout)
+	viewCtx, viewCancel := withOptionalTimeout(ctx, s.viewTimeout)
 	viewResult, err := s.view(viewCtx, viewModel)
 	viewCancel()
 	if err != nil {

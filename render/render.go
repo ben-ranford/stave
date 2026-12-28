@@ -38,7 +38,6 @@ type Budgets struct {
 }
 
 type Request struct {
-	Context      context.Context
 	Tree         semantic.Tree
 	Theme        theme.Resolved
 	Capabilities capability.Manifest
@@ -81,16 +80,25 @@ func ANSI(text string, level capability.ColorLevel, fg string) string {
 }
 
 func Render(r Request) (Result, error) {
-	return RenderSelected(r, OutputAll)
+	return RenderContext(context.Background(), r)
+}
+
+// RenderContext renders with the caller's cancellation and deadline.
+func RenderContext(ctx context.Context, r Request) (Result, error) {
+	return RenderSelectedContext(ctx, r, OutputAll)
 }
 
 // RenderSelected shares validation, layout, and surface construction while
 // materializing only the requested products.
 func RenderSelected(r Request, outputs Outputs) (Result, error) {
+	return RenderSelectedContext(context.Background(), r, outputs)
+}
+
+// RenderSelectedContext renders the selected products with caller cancellation.
+func RenderSelectedContext(ctx context.Context, r Request, outputs Outputs) (Result, error) {
 	if outputs == 0 || outputs&^OutputAll != 0 {
 		return Result{}, fmt.Errorf("invalid render output selection")
 	}
-	ctx := r.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -137,47 +145,7 @@ func RenderSelected(r Request, outputs Outputs) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var patch surface.Patch
-	if outputs&OutputPatch != 0 {
-		patch = surface.Diff(zeroSurface(grid, r.Previous), grid)
-	}
-	plain := ""
-	if outputs&(OutputPlain|OutputMachine) != 0 {
-		plain = renderPlain(indexed, r.Capabilities)
-		if err := enforceByteBudget(plain, budgets.MaxBytes); err != nil {
-			return Result{}, err
-		}
-	}
-	machine := []byte(nil)
-	if outputs&OutputMachine != 0 {
-		machine, err = renderMachine(r, plan, grid, plain, budgets.MaxBytes)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	if outputs&OutputPlain == 0 {
-		plain = ""
-	}
-	terminal := ""
-	if outputs&OutputTerminal != 0 {
-		writer := Writer{Manifest: r.Capabilities, ByteLimit: budgets.MaxBytes}
-		terminal, err = writer.Render(grid)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	return Result{
-		Viewport:     viewport,
-		Capabilities: r.Capabilities,
-		ThemeHash:    r.Theme.HashString(),
-		Event:        r.Event,
-		Plan:         plan,
-		Surface:      grid,
-		Patch:        patch,
-		Plain:        plain,
-		Machine:      machine,
-		Terminal:     terminal,
-	}, nil
+	return renderOutputs(r, outputs, viewport, plan, grid, budgets, indexed)
 }
 
 type renderNode struct {
@@ -209,16 +177,7 @@ func buildSurface(r Request, plan layout.Plan, budgets Budgets, indexed renderIn
 			text = width.ASCIIOnly(text)
 		}
 		text = width.Truncate(text, box.Clip.Width, truncationIndicator(r))
-		if err := builder.WithText(
-			box.Rect.X,
-			box.Rect.Y,
-			text,
-			styleForNode(node, r.Theme),
-			linkForNode(node),
-			node.ID(),
-			node.Generation(),
-			box.Clip,
-		); err != nil {
+		if err := builder.WithText(box.Rect.X, box.Rect.Y, text, surface.TextOptions{Style: styleForNode(node, r.Theme), Link: linkForNode(node), NodeID: node.ID(), Generation: node.Generation(), Clip: box.Clip}); err != nil {
 			return surface.Surface{}, err
 		}
 	}
@@ -819,16 +778,8 @@ func (w Writer) renderRow(b *strings.Builder, s surface.Surface, y int) error {
 			b.WriteByte(' ')
 			continue
 		}
-		if style != current {
-			if current != (surface.ResolvedStyle{}) {
-				b.WriteString(ansiReset)
-			}
-			seq, err := w.styleSequence(style)
-			if err != nil {
-				return err
-			}
-			b.WriteString(seq)
-			current = style
+		if err := w.transitionStyle(b, &current, style); err != nil {
+			return err
 		}
 		text := cell.Grapheme
 		if text == "" {
@@ -840,4 +791,64 @@ func (w Writer) renderRow(b *strings.Builder, s surface.Surface, y int) error {
 		b.WriteString(ansiReset)
 	}
 	return nil
+}
+
+func (w Writer) transitionStyle(b *strings.Builder, current *surface.ResolvedStyle, style surface.ResolvedStyle) error {
+	if style != *current {
+		if *current != (surface.ResolvedStyle{}) {
+			b.WriteString(ansiReset)
+		}
+		seq, err := w.styleSequence(style)
+		if err != nil {
+			return err
+		}
+		b.WriteString(seq)
+		*current = style
+	}
+	return nil
+}
+
+func renderOutputs(r Request, outputs Outputs, viewport layout.Size, plan layout.Plan, grid surface.Surface, budgets Budgets, indexed renderIndex) (Result, error) {
+	var err error
+	var patch surface.Patch
+	if outputs&OutputPatch != 0 {
+		patch = surface.Diff(zeroSurface(grid, r.Previous), grid)
+	}
+	plain := ""
+	if outputs&(OutputPlain|OutputMachine) != 0 {
+		plain = renderPlain(indexed, r.Capabilities)
+		if err := enforceByteBudget(plain, budgets.MaxBytes); err != nil {
+			return Result{}, err
+		}
+	}
+	machine := []byte(nil)
+	if outputs&OutputMachine != 0 {
+		machine, err = renderMachine(r, plan, grid, plain, budgets.MaxBytes)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if outputs&OutputPlain == 0 {
+		plain = ""
+	}
+	terminal := ""
+	if outputs&OutputTerminal != 0 {
+		writer := Writer{Manifest: r.Capabilities, ByteLimit: budgets.MaxBytes}
+		terminal, err = writer.Render(grid)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{
+		Viewport:     viewport,
+		Capabilities: r.Capabilities,
+		ThemeHash:    r.Theme.HashString(),
+		Event:        r.Event,
+		Plan:         plan,
+		Surface:      grid,
+		Patch:        patch,
+		Plain:        plain,
+		Machine:      machine,
+		Terminal:     terminal,
+	}, nil
 }

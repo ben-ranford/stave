@@ -183,7 +183,16 @@ func (s Surface) WithCell(x, y int, cell Cell) Surface {
 	return next.finalize()
 }
 
-func (s Surface) WithStyledGrapheme(x, y int, grapheme string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) (Surface, error) {
+// TextOptions describes the cell style, semantic owner, and clipping bounds.
+type TextOptions struct {
+	Style      ResolvedStyle
+	Link       string
+	NodeID     semantic.NodeID
+	Generation uint32
+	Clip       layout.Rect
+}
+
+func (s Surface) WithStyledGrapheme(x, y int, grapheme string, options TextOptions) (Surface, error) {
 	clusters := width.DefaultPolicy.Clusters(grapheme)
 	if len(clusters) == 0 {
 		return s, nil
@@ -195,10 +204,10 @@ func (s Surface) WithStyledGrapheme(x, y int, grapheme string, style ResolvedSty
 	if cluster.Text == "\n" || cluster.Text == "\r" {
 		return s, nil
 	}
-	return s.placeCluster(x, y, cluster, style, link, nodeID, generation, clip)
+	return s.placeCluster(x, y, cluster, options)
 }
 
-func (s Surface) WithText(x, y int, text string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) (Surface, error) {
+func (s Surface) WithText(x, y int, text string, options TextOptions) (Surface, error) {
 	next := s
 	cursor := x
 	for _, cluster := range width.DefaultPolicy.Clusters(text) {
@@ -210,7 +219,7 @@ func (s Surface) WithText(x, y int, text string, style ResolvedStyle, link strin
 			cluster.Width = 4
 		}
 		var err error
-		next, err = next.placeCluster(cursor, y, cluster, style, link, nodeID, generation, clip)
+		next, err = next.placeCluster(cursor, y, cluster, options)
 		if err != nil {
 			return s, err
 		}
@@ -219,7 +228,7 @@ func (s Surface) WithText(x, y int, text string, style ResolvedStyle, link strin
 	return next, nil
 }
 
-func (b *Builder) WithText(x, y int, text string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) error {
+func (b *Builder) WithText(x, y int, text string, options TextOptions) error {
 	cursor := x
 	for _, cluster := range width.DefaultPolicy.Clusters(text) {
 		if cluster.Text == "\n" || cluster.Text == "\r" {
@@ -229,7 +238,7 @@ func (b *Builder) WithText(x, y int, text string, style ResolvedStyle, link stri
 			cluster.Text = strings.Repeat(" ", 4)
 			cluster.Width = 4
 		}
-		if err := b.placeCluster(cursor, y, cluster, style, link, nodeID, generation, clip); err != nil {
+		if err := b.placeCluster(cursor, y, cluster, options); err != nil {
 			return err
 		}
 		cursor += cluster.Width
@@ -302,77 +311,58 @@ func Diff(a, b Surface) Patch {
 		return p
 	}
 	for y := 0; y < a.Height; y++ {
-		run := Run{Offset: -1}
-		for x := 0; x < a.Width; x++ {
-			idx := y*a.Width + x
-			if a.cells[idx] == b.cells[idx] {
-				if run.Offset >= 0 {
-					p.Runs = append(p.Runs, run)
-					p.Dirty = append(p.Dirty, Region{X: run.Offset % a.Width, Y: y, Width: len(run.Cells), Height: 1})
-					run = Run{Offset: -1}
-				}
-				continue
-			}
-			if run.Offset < 0 {
-				run.Offset = idx
-			}
-			run.Cells = append(run.Cells, b.cells[idx])
-		}
-		if run.Offset >= 0 {
-			p.Runs = append(p.Runs, run)
-			p.Dirty = append(p.Dirty, Region{X: run.Offset % a.Width, Y: y, Width: len(run.Cells), Height: 1})
-		}
+		appendRowDiff(&p, a, b, y)
 	}
 	p.Styles = b.Styles()
 	p.Links = b.Links()
 	return p
 }
 
-func (s Surface) placeCluster(x, y int, cluster width.Cluster, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) (Surface, error) {
+func (s Surface) placeCluster(x, y int, cluster width.Cluster, options TextOptions) (Surface, error) {
 	if y < 0 || y >= s.Height || cluster.Width == 0 {
 		return s, nil
 	}
 	if x < 0 || x+cluster.Width > s.Width {
 		return s, nil
 	}
-	if clip.Width > 0 || clip.Height > 0 {
-		if y < clip.Y || y >= clip.Y+clip.Height || x < clip.X || x+cluster.Width > clip.X+clip.Width {
+	if options.Clip.Width > 0 || options.Clip.Height > 0 {
+		if y < options.Clip.Y || y >= options.Clip.Y+options.Clip.Height || x < options.Clip.X || x+cluster.Width > options.Clip.X+options.Clip.Width {
 			return s, nil
 		}
 	}
-	next, styleID := s.withInternedStyle(style)
-	next, linkID := next.withInternedLink(link)
+	next, styleID := s.withInternedStyle(options.Style)
+	next, linkID := next.withInternedLink(options.Link)
 	return next.WithCell(x, y, Cell{
 		Grapheme:   cluster.Text,
 		Width:      uint8(cluster.Width),
 		Style:      styleID,
 		Link:       linkID,
-		NodeID:     nodeID,
-		Generation: generation,
+		NodeID:     options.NodeID,
+		Generation: options.Generation,
 	}), nil
 }
 
-func (b *Builder) placeCluster(x, y int, cluster width.Cluster, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) error {
+func (b *Builder) placeCluster(x, y int, cluster width.Cluster, options TextOptions) error {
 	if y < 0 || y >= b.surface.Height || cluster.Width == 0 {
 		return nil
 	}
 	if x < 0 || x+cluster.Width > b.surface.Width {
 		return nil
 	}
-	if clip.Width > 0 || clip.Height > 0 {
-		if y < clip.Y || y >= clip.Y+clip.Height || x < clip.X || x+cluster.Width > clip.X+clip.Width {
+	if options.Clip.Width > 0 || options.Clip.Height > 0 {
+		if y < options.Clip.Y || y >= options.Clip.Y+options.Clip.Height || x < options.Clip.X || x+cluster.Width > options.Clip.X+options.Clip.Width {
 			return nil
 		}
 	}
-	styleID := b.internStyle(style)
-	linkID := b.internLink(link)
+	styleID := b.internStyle(options.Style)
+	linkID := b.internLink(options.Link)
 	cell := Cell{
 		Grapheme:   cluster.Text,
 		Width:      uint8(cluster.Width),
 		Style:      styleID,
 		Link:       linkID,
-		NodeID:     nodeID,
-		Generation: generation,
+		NodeID:     options.NodeID,
+		Generation: options.Generation,
 	}
 	b.putCell(x, y, cell)
 	return nil
@@ -527,4 +517,27 @@ func MergeDirty(regions []Region) []Region {
 		out = append(out, region)
 	}
 	return out
+}
+
+func appendRowDiff(p *Patch, a, b Surface, y int) {
+	run := Run{Offset: -1}
+	for x := 0; x < a.Width; x++ {
+		idx := y*a.Width + x
+		if a.cells[idx] == b.cells[idx] {
+			if run.Offset >= 0 {
+				p.Runs = append(p.Runs, run)
+				p.Dirty = append(p.Dirty, Region{X: run.Offset % a.Width, Y: y, Width: len(run.Cells), Height: 1})
+				run = Run{Offset: -1}
+			}
+			continue
+		}
+		if run.Offset < 0 {
+			run.Offset = idx
+		}
+		run.Cells = append(run.Cells, b.cells[idx])
+	}
+	if run.Offset >= 0 {
+		p.Runs = append(p.Runs, run)
+		p.Dirty = append(p.Dirty, Region{X: run.Offset % a.Width, Y: y, Width: len(run.Cells), Height: 1})
+	}
 }

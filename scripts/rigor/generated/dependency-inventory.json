@@ -22,8 +22,7 @@
         "github.com/ben-ranford/stave/state",
         "github.com/ben-ranford/stave/theme",
         "strings",
-        "sync/atomic",
-        "time"
+        "sync/atomic"
       ]
     },
     {
@@ -151,6 +150,7 @@
         "github.com/ben-ranford/stave/performance",
         "github.com/ben-ranford/stave/protocol",
         "github.com/ben-ranford/stave/render",
+        "github.com/ben-ranford/stave/semantic",
         "github.com/ben-ranford/stave/surface",
         "github.com/ben-ranford/stave/theme",
         "os",
@@ -515,6 +515,7 @@
         "github.com/ben-ranford/stave/protocol",
         "github.com/ben-ranford/stave/semantic",
         "io",
+        "slices",
         "sync",
         "time"
       ]

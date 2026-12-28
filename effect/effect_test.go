@@ -277,3 +277,50 @@ func TestCloneAnyRejectsMalformedValue(t *testing.T) {
 		t.Fatal("cloneAny accepted an unsupported JSON value")
 	}
 }
+
+func TestExecutorCloseCancelsNonCancellableRunningAndQueuedCalls(t *testing.T) {
+	started := make(chan context.Context, 2)
+	executor := NewExecutor(Options{Parallelism: 1, Ports: map[string]Port{
+		"job": PortFunc(func(ctx context.Context, call Call) (any, error) {
+			started <- ctx
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}),
+	}})
+	t.Cleanup(executor.Close)
+	calls, err := Bind("s", 1, 1, []Request{{Spec: Spec{Kind: "job"}}, {Spec: Spec{Kind: "job"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	results := make(chan event.Event, 2)
+	if err := executor.Deliver(caller, calls, func(ev event.Event) error {
+		results <- ev
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	running := <-started
+	cancel()
+	if running.Err() != nil {
+		t.Fatal("non-cancellable effect inherited caller cancellation")
+	}
+	executor.Close()
+	assertCancelledResults(t, results, len(calls))
+}
+
+func assertCancelledResults(t *testing.T, results <-chan event.Event, count int) {
+	t.Helper()
+	for i := 0; i < count; i++ {
+		select {
+		case ev := <-results:
+			result := ev.Payload.(event.EffectResultPayload)
+			if result.Status != string(StatusCancelled) || result.Ordinal != uint32(i) {
+				t.Fatalf("effect %d result = %+v", i, result)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("executor did not cancel all outstanding calls")
+		}
+	}
+}

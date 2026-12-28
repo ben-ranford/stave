@@ -218,19 +218,7 @@ func validateTableWindow(t TableOptions) error {
 func tableHeaders(t TableOptions) ([]semantic.Node, error) {
 	headers := make([]semantic.Node, 0, len(t.Columns))
 	for _, c := range t.Columns {
-		m := map[string]string{"columnKey": c.Key, "alignment": "leading"}
-		if c.Width > 0 {
-			m["width"] = strconv.Itoa(c.Width)
-		}
-		if c.WidthPolicy != "" {
-			m["widthPolicy"] = c.WidthPolicy
-		}
-		if c.Numeric {
-			m["alignment"] = "numeric"
-		}
-		if c.Sticky {
-			m["sticky"] = "true"
-		}
+		m := columnMetadata(c)
 		headerOptions := Options{
 			Namespace: t.Namespace,
 			View:      t.View,
@@ -334,4 +322,21 @@ func tableRowCells(t TableOptions, r TableRow, headers []semantic.Node) ([]seman
 		cells = append(cells, c)
 	}
 	return cells, nil
+}
+
+func columnMetadata(c Column) map[string]string {
+	m := map[string]string{"columnKey": c.Key, "alignment": "leading"}
+	if c.Width > 0 {
+		m["width"] = strconv.Itoa(c.Width)
+	}
+	if c.WidthPolicy != "" {
+		m["widthPolicy"] = c.WidthPolicy
+	}
+	if c.Numeric {
+		m["alignment"] = "numeric"
+	}
+	if c.Sticky {
+		m["sticky"] = "true"
+	}
+	return m
 }

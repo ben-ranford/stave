@@ -25,24 +25,7 @@ func Primitive(name, namespace string) (semantic.Node, error) {
 	case "label":
 		return primitive.Label(base, "label")
 	case "stack", "row", "grid", "surface", "frame", "list":
-		content, err := child(name + "-child")
-		if err != nil {
-			return semantic.Node{}, err
-		}
-		switch name {
-		case "stack":
-			return primitive.Stack(base, content)
-		case "row":
-			return primitive.Row(base, content)
-		case "grid":
-			return primitive.GridLayout(base, content)
-		case "surface":
-			return primitive.Surface(base, content)
-		case "frame":
-			return primitive.Frame(base, content)
-		default:
-			return primitive.List(base, content)
-		}
+		return layoutFixture(name, base, child)
 	case "table":
 		return TableTree(namespace)
 	case "status":
@@ -109,6 +92,13 @@ func Primitive(name, namespace string) (semantic.Node, error) {
 			return semantic.Node{}, err
 		}
 		return primitive.Inspector(base, content)
+	default:
+		return compositeFixture(name, namespace, base, child)
+	}
+}
+
+func compositeFixture(name, namespace string, base primitive.Options, child func(string) (semantic.Node, error)) (semantic.Node, error) {
+	switch name {
 	case "master-detail":
 		master, err := primitive.List(primitive.Options{Namespace: namespace, View: "catalog", Entity: "master", Name: "Master"})
 		if err != nil {
@@ -149,5 +139,26 @@ func Primitive(name, namespace string) (semantic.Node, error) {
 		return primitive.Overlay(base, content)
 	default:
 		return semantic.Node{}, fmt.Errorf("unknown primitive fixture %q", name)
+	}
+}
+
+func layoutFixture(name string, base primitive.Options, child func(string) (semantic.Node, error)) (semantic.Node, error) {
+	content, err := child(name + "-child")
+	if err != nil {
+		return semantic.Node{}, err
+	}
+	switch name {
+	case "stack":
+		return primitive.Stack(base, content)
+	case "row":
+		return primitive.Row(base, content)
+	case "grid":
+		return primitive.GridLayout(base, content)
+	case "surface":
+		return primitive.Surface(base, content)
+	case "frame":
+		return primitive.Frame(base, content)
+	default:
+		return primitive.List(base, content)
 	}
 }

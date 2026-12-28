@@ -5,6 +5,17 @@ Keep a Changelog and Stave uses Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Move caller-owned rendering contexts from `render.Request.Context` to
+  `render.RenderContext` and `render.RenderSelectedContext`.
+- Group drawing metadata for surface text and grapheme placement in
+  `surface.TextOptions`.
+- Embed the per-callback context in `ReduceContext` and `ViewContext`
+  while retaining existing callback signatures and context methods.
+- See [prerelease API migration](docs/prerelease-api-migration.md) for exact
+  call-site changes.
+
 ## [1.0.0-rc.2] - 2026-09-10
 
 ### Security

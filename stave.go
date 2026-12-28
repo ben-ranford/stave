@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/ben-ranford/stave/action"
 	"github.com/ben-ranford/stave/capability"
@@ -23,32 +22,24 @@ import (
 )
 
 // ReduceContext is the immutable framework context for one reducer call.
+// Its embedded context is valid only during that invocation.
 type ReduceContext struct {
-	Context   context.Context
+	context.Context
 	SessionID string
 	Sequence  uint64
 	Revision  uint64
 }
 
-func (c ReduceContext) Deadline() (deadline time.Time, ok bool) { return c.Context.Deadline() }
-func (c ReduceContext) Done() <-chan struct{}                   { return c.Context.Done() }
-func (c ReduceContext) Err() error                              { return c.Context.Err() }
-func (c ReduceContext) Value(key any) any                       { return c.Context.Value(key) }
-
 // ViewContext describes the resolved, immutable environment for a view call.
+// Its embedded context is valid only during that invocation.
 type ViewContext struct {
-	Context      context.Context
+	context.Context
 	SessionID    string
 	Revision     uint64
 	Capabilities capability.Manifest
 	Theme        theme.Resolved
 	Viewport     layout.Size
 }
-
-func (c ViewContext) Deadline() (deadline time.Time, ok bool) { return c.Context.Deadline() }
-func (c ViewContext) Done() <-chan struct{}                   { return c.Context.Done() }
-func (c ViewContext) Err() error                              { return c.Context.Err() }
-func (c ViewContext) Value(key any) any                       { return c.Context.Value(key) }
 
 type Reducer[M any] func(ReduceContext, M, event.Event) (M, []effect.Request, error)
 type View[M any] func(ViewContext, M) (semantic.Tree, error)

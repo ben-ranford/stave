@@ -68,13 +68,10 @@ func Execute(ctx context.Context, transcript Transcript, apply ApplyFunc) (Trans
 		if err != nil {
 			return Transcript{}, fmt.Errorf("replay record %d: %w", i, err)
 		}
-		if next.SchemaVersion != checkpoint.SchemaVersion || next.SessionID != transcript.SessionID {
-			return Transcript{}, &Divergence{Code: DivergenceSessionID, Index: i, Field: "result.sessionId", Expected: transcript.SessionID, Actual: next.SessionID}
+		if err := validateReplaySession(i, checkpoint, next, transcript.SessionID); err != nil {
+			return Transcript{}, err
 		}
-		if err := next.VerifyChecksum(); err != nil {
-			return actual, &Divergence{Code: DivergenceCheckpoint, Index: i, Field: "result.checksum", Expected: "valid", Actual: err.Error()}
-		}
-		if err := compareVersions(i, transcript.Versions, next.Versions); err != nil {
+		if err := validateReplayCheckpoint(i, transcript.Versions, next); err != nil {
 			return actual, err
 		}
 		result := Digest{Sequence: next.Sequence, Revision: next.Revision, Hashes: next.Hashes, DiagnosticCount: next.DiagnosticCount}
@@ -421,6 +418,23 @@ func validateRecordChain(i int, expected, actual Transcript, want, got Record) e
 		if err := compareDigestValue(i, "actual.prior.chain", actualPrev, got.Prior); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateReplayCheckpoint(i int, versions state.Versions, next state.Checkpoint) error {
+	if err := next.VerifyChecksum(); err != nil {
+		return &Divergence{Code: DivergenceCheckpoint, Index: i, Field: "result.checksum", Expected: "valid", Actual: err.Error()}
+	}
+	if err := compareVersions(i, versions, next.Versions); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateReplaySession(i int, checkpoint, next state.Checkpoint, sessionID string) error {
+	if next.SchemaVersion != checkpoint.SchemaVersion || next.SessionID != sessionID {
+		return &Divergence{Code: DivergenceSessionID, Index: i, Field: "result.sessionId", Expected: sessionID, Actual: next.SessionID}
 	}
 	return nil
 }

@@ -281,29 +281,8 @@ func conformanceModes(names []string) ([]conformance.Mode, map[string]conformanc
 func enforceDeclaredPrimitiveInvariants(adapter primitiveAdapter, tree semantic.Node, invariants []string, modesByName map[string]conformance.Mode) error {
 	failures := conformance.ValidateTree(tree)
 	for _, invariant := range invariants {
-		switch invariant {
-		case "stable-node-ids":
-			if hasConformanceFailureRule(failures, "unique-node-id") {
-				return fmt.Errorf("stable-node-ids invariant failed")
-			}
-		case "accessible-names":
-			if hasConformanceFailureRule(failures, "accessible-name") {
-				return fmt.Errorf("accessible-names invariant failed")
-			}
-		case "keyboard-agent-parity":
-			if err := checkKeyboardParity(adapter, tree, modesByName); err != nil {
-				return err
-			}
-		case "colour-not-meaning":
-			if err := checkColorMeaning(adapter, tree, modesByName); err != nil {
-				return err
-			}
-		case secretRedactionFixture:
-			if hasConformanceFailureRule(failures, secretRedactionFixture) {
-				return fmt.Errorf("secret-redaction invariant failed")
-			}
-		default:
-			return fmt.Errorf("unsupported primitive invariant %q", invariant)
+		if err := checkInvariant(adapter, tree, invariant, modesByName, failures); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -456,6 +435,34 @@ func checkColorMeaning(adapter primitiveAdapter, tree semantic.Node, modesByName
 	plainText := normalizeRenderedMeaning(stripANSI(plain))
 	if colouredPlain != plainText {
 		return fmt.Errorf("colour-not-meaning invariant failed: colour=%q no-colour=%q", colouredPlain, plainText)
+	}
+	return nil
+}
+
+func checkInvariant(adapter primitiveAdapter, tree semantic.Node, invariant string, modesByName map[string]conformance.Mode, failures []conformance.Failure) error {
+	switch invariant {
+	case "stable-node-ids":
+		if hasConformanceFailureRule(failures, "unique-node-id") {
+			return fmt.Errorf("stable-node-ids invariant failed")
+		}
+	case "accessible-names":
+		if hasConformanceFailureRule(failures, "accessible-name") {
+			return fmt.Errorf("accessible-names invariant failed")
+		}
+	case "keyboard-agent-parity":
+		if err := checkKeyboardParity(adapter, tree, modesByName); err != nil {
+			return err
+		}
+	case "colour-not-meaning":
+		if err := checkColorMeaning(adapter, tree, modesByName); err != nil {
+			return err
+		}
+	case secretRedactionFixture:
+		if hasConformanceFailureRule(failures, secretRedactionFixture) {
+			return fmt.Errorf("secret-redaction invariant failed")
+		}
+	default:
+		return fmt.Errorf("unsupported primitive invariant %q", invariant)
 	}
 	return nil
 }

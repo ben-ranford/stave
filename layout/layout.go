@@ -355,7 +355,10 @@ func (s *engineState) intrinsicSize(info *nodeInfo) Size {
 	case strings.ContainsAny(name, "\t\n\r") || strings.ContainsAny(value.Text, "\t\n\r"):
 		measuredWidth = policy.StringWidth(width.NormalizeTabs(nodeLine(info.node), s.options.TabWidth))
 	default:
-		measuredWidth = joinedWidth(name, policy.StringWidth(name), policy.StringWidth(value.Text), hasValue)
+		measuredWidth = policy.StringWidth(name)
+		if hasValue {
+			measuredWidth = joinedWidth(name, measuredWidth, policy.StringWidth(value.Text), true)
+		}
 	}
 	if measuredWidth == 0 {
 		measuredWidth = policy.StringWidth(string(info.node.Role()))

@@ -18,6 +18,7 @@ import (
 	"github.com/ben-ranford/stave/performance"
 	"github.com/ben-ranford/stave/protocol"
 	"github.com/ben-ranford/stave/render"
+	"github.com/ben-ranford/stave/semantic"
 	"github.com/ben-ranford/stave/surface"
 	"github.com/ben-ranford/stave/theme"
 )
@@ -117,21 +118,7 @@ func main() {
 	_, _ = json.Marshal(big)
 	runtime.ReadMemStats(&ms)
 	alloc := ms.TotalAlloc - before
-	resolved, err := examples.BrandTheme("performance", "#64c8ff", "PERFORMANCE").Resolve(theme.ModeDark, theme.DensityComfortable, caps)
-	if err != nil {
-		fatal(err)
-	}
-	first, err := render.Render(render.Request{Tree: tree, Theme: resolved, Capabilities: caps, Viewport: layout.Size{Width: 120, Height: 40}})
-	if err != nil {
-		fatal(err)
-	}
-	second, err := render.Render(render.Request{Tree: tree, Theme: resolved, Capabilities: caps, Viewport: layout.Size{Width: 120, Height: 40}})
-	if err != nil {
-		fatal(err)
-	}
-	if !bytes.Equal(first.Machine, second.Machine) || first.Plain != second.Plain {
-		fatal(fmt.Errorf("headless render variance is non-zero"))
-	}
+	checkDeterministicRender(tree, caps)
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		host = "unknown"
@@ -190,4 +177,22 @@ func reproducibility(samples int, strict bool) performance.Reproducibility {
 		}
 	}
 	return repro
+}
+
+func checkDeterministicRender(tree semantic.Tree, caps capability.Manifest) {
+	resolved, err := examples.BrandTheme("performance", "#64c8ff", "PERFORMANCE").Resolve(theme.ModeDark, theme.DensityComfortable, caps)
+	if err != nil {
+		fatal(err)
+	}
+	first, err := render.Render(render.Request{Tree: tree, Theme: resolved, Capabilities: caps, Viewport: layout.Size{Width: 120, Height: 40}})
+	if err != nil {
+		fatal(err)
+	}
+	second, err := render.Render(render.Request{Tree: tree, Theme: resolved, Capabilities: caps, Viewport: layout.Size{Width: 120, Height: 40}})
+	if err != nil {
+		fatal(err)
+	}
+	if !bytes.Equal(first.Machine, second.Machine) || first.Plain != second.Plain {
+		fatal(fmt.Errorf("headless render variance is non-zero"))
+	}
 }

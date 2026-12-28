@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ben-ranford/stave/capability"
 	"github.com/ben-ranford/stave/effect"
@@ -18,15 +19,21 @@ import (
 type programModel struct{ Count int }
 
 func TestProgramComposesProductionSession(t *testing.T) {
+	type valueKey struct{}
+	parent := context.WithValue(context.Background(), valueKey{}, "caller")
+	reducerContexts := make(chan context.Context, 1)
+	viewContexts := make(chan context.Context, 2)
 	program := Program[programModel]{
 		Initial: programModel{},
-		Reduce: func(_ ReduceContext, model programModel, ev event.Event) (programModel, []effect.Request, error) {
+		Reduce: func(ctx ReduceContext, model programModel, ev event.Event) (programModel, []effect.Request, error) {
+			reducerContexts <- ctx
 			if ev.Kind == event.Key {
 				model.Count++
 			}
 			return model, nil, nil
 		},
 		View: func(ctx ViewContext, model programModel) (semantic.Tree, error) {
+			viewContexts <- ctx
 			if ctx.Theme.HashString() == "" || ctx.SessionID != "program-test" {
 				t.Fatal("view context was not resolved")
 			}
@@ -38,7 +45,7 @@ func TestProgramComposesProductionSession(t *testing.T) {
 		},
 		Theme: programTheme(t),
 	}
-	prepared, err := program.NewSession(context.Background(), SessionOptions{
+	prepared, err := program.NewSession(parent, SessionOptions{
 		SessionID:       "program-test",
 		RuntimeDetected: capability.Manifest{Width: 80, Height: 24, OutputMode: capability.OutputPlain, Unicode: capability.UnicodeASCII},
 	})
@@ -59,11 +66,15 @@ func TestProgramComposesProductionSession(t *testing.T) {
 	if prepared.Capabilities.Color != capability.ColorNone || prepared.Theme.HashString() == "" {
 		t.Fatalf("unexpected resolved program environment: %+v", prepared.Capabilities)
 	}
+	assertCallbackContexts(t, valueKey{}, <-viewContexts, <-reducerContexts, <-viewContexts)
+
 }
 
 func TestProgramRejectsUnregisteredSemanticActions(t *testing.T) {
 	program := Program[int]{
-		Reduce: func(_ ReduceContext, model int, _ event.Event) (int, []effect.Request, error) { return model, nil, nil },
+		Reduce: func(_ ReduceContext, model int, _ event.Event) (int, []effect.Request, error) {
+			return model, nil, nil
+		},
 		View: func(ctx ViewContext, _ int) (semantic.Tree, error) {
 			button, err := primitive.Button(primitive.Options{Namespace: "test", View: "main", Entity: "save", Name: "Save"}, "Save")
 			if err != nil {
@@ -105,5 +116,34 @@ func programTheme(t testing.TB) theme.Theme {
 		Assets: map[string]theme.AssetRef{
 			"brand.mark": {ID: "test.mark", Text: "T"}, "brand.mark.ascii": {ID: "test.mark.ascii", Text: "T"}, "brand.banner.terminal": {ID: "test.banner", Text: "Test"},
 		},
+	}
+}
+
+func TestProgramContextsSupportNamedContextLiterals(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(time.Minute))
+	defer cancel()
+	for _, wrapper := range []context.Context{ReduceContext{Context: ctx}, ViewContext{Context: ctx}} {
+		deadline, ok := wrapper.Deadline()
+		want, _ := ctx.Deadline()
+		if !ok || !deadline.Equal(want) || wrapper.Done() != ctx.Done() {
+			t.Fatal("embedded context did not retain deadline and cancellation")
+		}
+	}
+}
+
+func assertCallbackContexts(t *testing.T, key any, callbacks ...context.Context) {
+	t.Helper()
+	for _, callback := range callbacks {
+		if callback.Value(key) != "caller" {
+			t.Fatal("caller context value was lost")
+		}
+		select {
+		case <-callback.Done():
+			if callback.Err() != context.Canceled {
+				t.Fatalf("callback error = %v", callback.Err())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("callback context outlived its invocation")
+		}
 	}
 }

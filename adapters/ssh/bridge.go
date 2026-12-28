@@ -279,9 +279,10 @@ func (b bridge) serve(raw charmssh.Session) {
 }
 
 func (b bridge) cleanup(raw charmssh.Session, session Session, diagnostics io.Writer, exitCode int) {
-	restoreCtx := withTimeout(context.Background(), b.options.timeouts.Restore)
+	cleanupCtx := context.Background()
+	restoreCtx := withTimeout(cleanupCtx, b.options.timeouts.Restore)
 	if err := session.Restore(restoreCtx); err != nil && !isBenign(err) {
-		b.emitDiagnostic(restoreCtx, diagnostics, diag.Warning, "RESTORE_FAILED", "session restore failed during shutdown", nil, true)
+		b.emitDiagnostic(cleanupCtx, diagnostics, diag.Warning, "RESTORE_FAILED", "session restore failed during shutdown", nil, true)
 		if exitCode == 0 {
 			exitCode = 1
 		}
@@ -290,7 +291,7 @@ func (b bridge) cleanup(raw charmssh.Session, session Session, diagnostics io.Wr
 
 	_ = raw.Exit(exitCode)
 
-	closeCtx := withTimeout(context.WithoutCancel(restoreCtx), b.options.timeouts.Close)
+	closeCtx := withTimeout(cleanupCtx, b.options.timeouts.Close)
 	if err := session.Close(); err != nil && !isBenign(err) {
 		b.emitDiagnostic(closeCtx, diagnostics, diag.Warning, "SESSION_CLOSE_FAILED", "session close failed during shutdown", nil, true)
 	}

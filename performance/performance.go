@@ -162,7 +162,7 @@ func SurfaceFixture(w, h int) (surface.Surface, error) {
 		return surface.Surface{}, err
 	}
 	for y := 0; y < h; y++ {
-		if err := b.WithText(0, y, "Stave performance fixture", surface.ResolvedStyle{Foreground: "#64c8ff"}, "", semantic.NodeID(""), 0, layout.Rect{Width: w, Height: 1}); err != nil {
+		if err := b.WithText(0, y, "Stave performance fixture", surface.TextOptions{Style: surface.ResolvedStyle{Foreground: "#64c8ff"}, Link: "", NodeID: semantic.NodeID(""), Generation: 0, Clip: layout.Rect{Width: w, Height: 1}}); err != nil {
 			return surface.Surface{}, err
 		}
 	}

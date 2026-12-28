@@ -111,8 +111,8 @@ type Executor struct {
 	nextBatchID    uint64
 	active         map[uint64]context.CancelFunc
 	batchSlots     chan struct{}
-	ctx            context.Context
-	cancel         context.CancelFunc
+	nextCallID     uint64
+	activeCalls    map[uint64]context.CancelFunc
 	onSinkError    func(error)
 }
 
@@ -135,7 +135,6 @@ func NewExecutor(opts Options) *Executor {
 	if opts.MaxActiveBatches <= 0 {
 		opts.MaxActiveBatches = 1
 	}
-	executorCtx, executorCancel := context.WithCancel(context.Background())
 	ports := map[string]Port{}
 	for kind, port := range opts.Ports {
 		ports[kind] = port
@@ -149,8 +148,7 @@ func NewExecutor(opts Options) *Executor {
 		maxOutputBytes: opts.MaxOutputBytes,
 		active:         map[uint64]context.CancelFunc{},
 		batchSlots:     make(chan struct{}, opts.MaxActiveBatches),
-		ctx:            executorCtx,
-		cancel:         executorCancel,
+		activeCalls:    make(map[uint64]context.CancelFunc),
 		onSinkError:    opts.OnSinkError,
 	}
 }
@@ -257,7 +255,9 @@ func (e *Executor) Close() {
 		return
 	}
 	e.closed = true
-	e.cancel()
+	for _, cancel := range e.activeCalls {
+		cancel()
+	}
 	active := make([]context.CancelFunc, 0, len(e.active))
 	for _, cancel := range e.active {
 		active = append(active, cancel)
@@ -351,7 +351,9 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 		Sensitive: call.Spec.Sensitive,
 		Status:    StatusCompleted,
 	}
-	ctx, cancel := context.WithCancel(e.ctx)
+	ctx, cancel, callID := e.startCall()
+	defer cancel()
+	defer e.removeCall(callID)
 	stopParent := func() bool { return false }
 	if call.Spec.Cancellable {
 		stopParent = context.AfterFunc(parent, cancel)
@@ -362,7 +364,6 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 		defer deadlineCancel()
 		ctx = deadlineCtx
 	}
-	defer cancel()
 
 	defer func() {
 		if recover() != nil {
@@ -471,4 +472,26 @@ func (e *Executor) deliverDeclarationOrder(results <-chan Outcome, sink Sink) {
 			next++
 		}
 	}
+}
+
+// startCall owns an independent cancellation lifetime, so a non-cancellable
+// effect never inherits its submitting caller’s deadline or values.
+func (e *Executor) startCall() (context.Context, context.CancelFunc, uint64) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e.mu.Lock()
+	callID := e.nextCallID
+	e.nextCallID++
+	if e.closed {
+		cancel()
+	} else {
+		e.activeCalls[callID] = cancel
+	}
+	e.mu.Unlock()
+	return ctx, cancel, callID
+}
+
+func (e *Executor) removeCall(callID uint64) {
+	e.mu.Lock()
+	delete(e.activeCalls, callID)
+	e.mu.Unlock()
 }

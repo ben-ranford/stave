@@ -213,9 +213,11 @@ func TestSessionWaitForPublicationCallerCancellationPrecedesClosedSessionWhileWa
 func TestSessionWaitForPublicationWaitsForInFlightCallbackAfterParentCancellation(t *testing.T) {
 	parent, cancelParent := context.WithCancel(context.Background())
 	defer cancelParent()
+	callbackContext := make(chan context.Context, 1)
 	callbackEntered, releaseCallback := make(chan struct{}), make(chan struct{})
 	s, err := New(parent, Options[model]{
-		Reduce: func(_ context.Context, current model, _ event.Event) (model, []effect.Request, error) {
+		Reduce: func(ctx context.Context, current model, _ event.Event) (model, []effect.Request, error) {
+			callbackContext <- ctx
 			close(callbackEntered)
 			<-releaseCallback
 			current.Count++
@@ -246,7 +248,7 @@ func TestSessionWaitForPublicationWaitsForInFlightCallbackAfterParentCancellatio
 	}
 	cancelParent()
 	select {
-	case <-s.ctx.Done():
+	case <-(<-callbackContext).Done():
 	case <-time.After(time.Second):
 		t.Fatal("parent cancellation did not reach session")
 	}
@@ -781,7 +783,7 @@ func TestSessionCloseDropsLateEffectResultWithoutPublication(t *testing.T) {
 	s.Close()
 
 	before := s.Diagnostics()
-	err := s.enqueueInternalEvent(event.Event{
+	err := s.enqueueInternalEvent(context.Background(), event.Event{
 		SchemaVersion: event.SchemaVersion,
 		Kind:          event.EffectResult,
 		Payload: event.EffectResultPayload{
