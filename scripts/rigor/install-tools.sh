@@ -4,7 +4,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 install_named_tool() {
-	case "$1" in
+	local tool="$1"
+	case "$tool" in
 		golangci-lint)
 			install_go_tool golangci-lint github.com/golangci/golangci-lint/v2/cmd/golangci-lint "${golangci_lint_version}"
 			;;
@@ -15,7 +16,7 @@ install_named_tool() {
 			install_go_tool govulncheck golang.org/x/vuln/cmd/govulncheck "${govulncheck_version}"
 			;;
 		*)
-			printf 'unknown tool %s\n' "$1" >&2
+			printf 'unknown tool %s\n' "$tool" >&2
 			exit 1
 			;;
 	esac

@@ -151,8 +151,8 @@ func (r *Rig) Prepare(ctx context.Context, scenario, profile string) (Artifact, 
 	if err := semanticSnapshot.Validate(); err != nil {
 		return Artifact{}, err
 	}
-	result, err := render.Render(render.Request{
-		Context: ctx, Tree: snapshot.Tree, Theme: prepared.Theme,
+	result, err := render.RenderContext(ctx, render.Request{
+		Tree: snapshot.Tree, Theme: prepared.Theme,
 		Capabilities: prepared.Capabilities,
 		Viewport:     layout.Size{Width: prepared.Capabilities.Width, Height: prepared.Capabilities.Height},
 	})
@@ -257,7 +257,7 @@ func (r *Rig) render(tree semantic.Tree, caps capability.Manifest) (render.Resul
 		return render.Result{}, err
 	}
 	return render.Render(render.Request{
-		Context: context.Background(), Tree: tree, Theme: resolved, Capabilities: caps,
+		Tree: tree, Theme: resolved, Capabilities: caps,
 		Viewport: layout.Size{Width: caps.Width, Height: caps.Height},
 	})
 }
@@ -272,11 +272,8 @@ func (a Artifact) validate(profile Profile, snapshot semantic.Snapshot) error {
 	if !slices.Equal(a.ActionIDs, a.KeymapActionIDs) {
 		return errors.New("atlas semantic actions diverged from independent registry/keymap authority")
 	}
-	if a.Viewport.Width != profile.Capabilities.Width || a.Viewport.Height != profile.Capabilities.Height {
-		return errors.New("atlas artifact viewport diverged from profile")
-	}
-	if a.OutputMode != profile.Capabilities.OutputMode || a.Color != profile.Capabilities.Color.String() || a.Unicode != profile.Capabilities.Unicode.String() || a.TTY != profile.Capabilities.TTY || a.Interactive != profile.Capabilities.Interactive || a.ScreenReader != profile.Capabilities.ScreenReader || a.ReducedMotion != profile.Capabilities.ReducedMotion {
-		return fmt.Errorf("atlas artifact capabilities diverged from profile %s", profile.Name)
+	if err := a.validateProfile(profile); err != nil {
+		return err
 	}
 	var machine struct {
 		TreeHash string `json:"treeHash"`
@@ -288,24 +285,7 @@ func (a Artifact) validate(profile Profile, snapshot semantic.Snapshot) error {
 	if machine.TreeHash != a.TreeHash || machine.Plain != a.Plain {
 		return errors.New("atlas machine, plain and semantic projections diverged")
 	}
-	shouldContainANSI := profile.Capabilities.TTY && profile.Capabilities.Color != capability.ColorNone
-	if a.ContainsANSI != shouldContainANSI {
-		return fmt.Errorf("atlas profile %s ANSI=%t want %t", profile.Name, a.ContainsANSI, shouldContainANSI)
-	}
-	if profile.Capabilities.Unicode == capability.UnicodeASCII && !a.PlainASCII {
-		return fmt.Errorf("atlas profile %s emitted non-ASCII plain output", profile.Name)
-	}
-	if strings.Contains(a.Plain, "Lopper") || strings.Contains(a.Terminal, "Lopper") {
-		return errors.New("atlas output contains Lopper product language")
-	}
-	if profile.Name == "ascii-narrow" {
-		for _, line := range strings.Split(a.Terminal, "\n") {
-			if utf8.RuneCountInString(line) > profile.Capabilities.Width {
-				return fmt.Errorf("atlas narrow output exceeds %d cells", profile.Capabilities.Width)
-			}
-		}
-	}
-	return nil
+	return a.validateTerminal(profile)
 }
 
 func (r *Rig) findScenario(name string) (Scenario, bool) {
@@ -370,3 +350,34 @@ func isASCII(value string) bool {
 }
 
 var _ conformance.Client = (*Rig)(nil)
+
+func (a Artifact) validateProfile(profile Profile) error {
+	if a.Viewport.Width != profile.Capabilities.Width || a.Viewport.Height != profile.Capabilities.Height {
+		return errors.New("atlas artifact viewport diverged from profile")
+	}
+	if a.OutputMode != profile.Capabilities.OutputMode || a.Color != profile.Capabilities.Color.String() || a.Unicode != profile.Capabilities.Unicode.String() || a.TTY != profile.Capabilities.TTY || a.Interactive != profile.Capabilities.Interactive || a.ScreenReader != profile.Capabilities.ScreenReader || a.ReducedMotion != profile.Capabilities.ReducedMotion {
+		return fmt.Errorf("atlas artifact capabilities diverged from profile %s", profile.Name)
+	}
+	return nil
+}
+
+func (a Artifact) validateTerminal(profile Profile) error {
+	shouldContainANSI := profile.Capabilities.TTY && profile.Capabilities.Color != capability.ColorNone
+	if a.ContainsANSI != shouldContainANSI {
+		return fmt.Errorf("atlas profile %s ANSI=%t want %t", profile.Name, a.ContainsANSI, shouldContainANSI)
+	}
+	if profile.Capabilities.Unicode == capability.UnicodeASCII && !a.PlainASCII {
+		return fmt.Errorf("atlas profile %s emitted non-ASCII plain output", profile.Name)
+	}
+	if strings.Contains(a.Plain, "Lopper") || strings.Contains(a.Terminal, "Lopper") {
+		return errors.New("atlas output contains Lopper product language")
+	}
+	if profile.Name == "ascii-narrow" {
+		for _, line := range strings.Split(a.Terminal, "\n") {
+			if utf8.RuneCountInString(line) > profile.Capabilities.Width {
+				return fmt.Errorf("atlas narrow output exceeds %d cells", profile.Capabilities.Width)
+			}
+		}
+	}
+	return nil
+}

@@ -121,7 +121,7 @@ func TestLineDriverDrawUsesSafePlainWriter(t *testing.T) {
 	}
 	s := surface.New(8, 1)
 	nodeID := semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa")
-	s, err = s.WithText(0, 0, "ready", surface.ResolvedStyle{Foreground: "#ff0000"}, "", nodeID, 1, layout.Rect{Width: 8, Height: 1})
+	s, err = s.WithText(0, 0, "ready", surface.TextOptions{Style: surface.ResolvedStyle{Foreground: "#ff0000"}, Link: "", NodeID: nodeID, Generation: 1, Clip: layout.Rect{Width: 8, Height: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

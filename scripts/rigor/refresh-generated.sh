@@ -4,7 +4,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 refresh_one() {
-	case "$1" in
+	local surface="$1"
+	case "$surface" in
 		public-api)
 			go run ./scripts/rigor/cmd/rigor public-api --write "${generated_dir}/public-api.txt"
 			;;
@@ -31,7 +32,7 @@ refresh_one() {
 			cp "${src}" "${dst}"
 			;;
 		*)
-			printf 'unknown generated surface %s\n' "$1" >&2
+			printf 'unknown generated surface %s\n' "$surface" >&2
 			exit 1
 			;;
 	esac

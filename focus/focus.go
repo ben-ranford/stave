@@ -246,7 +246,7 @@ func (g Graph) repairFromStack(state State) (State, bool) {
 	return State{}, false
 }
 
-func (g Graph) nearest(current []semantic.Target, previous []semantic.Target, start int) (semantic.Target, bool) {
+func (g Graph) nearest(current, previous []semantic.Target, start int) (semantic.Target, bool) {
 	if len(current) == 0 {
 		return semantic.Target{}, false
 	}

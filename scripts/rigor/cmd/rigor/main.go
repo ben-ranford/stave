@@ -28,6 +28,10 @@ import (
 	"github.com/ben-ranford/stave/semantic"
 )
 
+const scriptsPath = "/scripts/"
+
+const writeOutputHelp = "write output to path"
+
 type goListModule struct {
 	Path    string
 	Version string
@@ -155,78 +159,13 @@ func run(ctx context.Context, args []string) error {
 
 	switch args[0] {
 	case "public-api":
-		fs := flag.NewFlagSet("public-api", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		pkgs, err := listPackages(ctx, false)
-		if err != nil {
-			return err
-		}
-		modulePath, err := modulePathFor(pkgs)
-		if err != nil {
-			return err
-		}
-		content, err := renderPublicAPI(modulePath, pkgs)
-		if err != nil {
-			return err
-		}
-		return writeOrStdout(*writePath, []byte(content))
+		return runPublicApi(ctx, args[1:])
 	case "dependency-inventory":
-		fs := flag.NewFlagSet("dependency-inventory", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		content, err := renderDependencyInventory(ctx)
-		if err != nil {
-			return err
-		}
-		return writeJSON(*writePath, content)
+		return runDependencyInventory(ctx, args[1:])
 	case "license-inventory":
-		fs := flag.NewFlagSet("license-inventory", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		content, err := renderLicenseInventory(ctx)
-		if err != nil {
-			return err
-		}
-		return writeJSON(*writePath, content)
+		return runLicenseInventory(ctx, args[1:])
 	case "traceability":
-		fs := flag.NewFlagSet("traceability", flag.ContinueOnError)
-		writePath := fs.String("write", "", "write output to path")
-		atlasOutput := fs.String("atlas-output", "", "write atlas render output")
-		atlasMatrixOutput := fs.String("atlas-matrix-output", "", "write atlas proof matrix")
-		lopperOutput := fs.String("lopper-output", "", "write lopper render output")
-		if err := fs.Parse(args[1:]); err != nil {
-			return err
-		}
-		content, renders, err := renderTraceability(ctx)
-		if err != nil {
-			return err
-		}
-		if err := writeJSON(*writePath, content); err != nil {
-			return err
-		}
-		if *atlasOutput != "" {
-			if err := writeFile(*atlasOutput, renders["atlas"]); err != nil {
-				return err
-			}
-		}
-		if *atlasMatrixOutput != "" {
-			if err := writeFile(*atlasMatrixOutput, renders["atlas-matrix"]); err != nil {
-				return err
-			}
-		}
-		if *lopperOutput != "" {
-			if err := writeFile(*lopperOutput, renders["lopper"]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return runTraceability(ctx, args[1:])
 	case "boundary-check":
 		return boundaryCheck(ctx)
 	default:
@@ -252,89 +191,13 @@ func renderPublicAPI(modulePath string, pkgs []goListPackage) (string, error) {
 		if pkg.ImportPath == "" || !strings.HasPrefix(pkg.ImportPath, modulePath) {
 			continue
 		}
-		if strings.Contains(pkg.ImportPath, "/internal/") || strings.Contains(pkg.ImportPath, "/cmd/") || strings.Contains(pkg.ImportPath, "/scripts/") {
+		if strings.Contains(pkg.ImportPath, "/internal/") || strings.Contains(pkg.ImportPath, "/cmd/") || strings.Contains(pkg.ImportPath, scriptsPath) {
 			continue
 		}
 
-		filePaths := make([]string, 0, len(pkg.GoFiles))
-		for _, file := range pkg.GoFiles {
-			filePaths = append(filePaths, filepath.Join(pkg.Dir, file))
-		}
-		parsed, err := parser.ParseDir(fset, pkg.Dir, func(info os.FileInfo) bool {
-			name := info.Name()
-			if strings.HasSuffix(name, "_test.go") {
-				return false
-			}
-			for _, path := range filePaths {
-				if filepath.Base(path) == name {
-					return true
-				}
-			}
-			return false
-		}, parser.SkipObjectResolution)
+		entries, err := packagePublicAPI(pkg, fset, importer)
 		if err != nil {
 			return "", err
-		}
-
-		entries := []string{}
-		for _, parsedPkg := range parsed {
-			typeInfo := types.Info{Defs: make(map[*ast.Ident]types.Object)}
-			config := types.Config{Importer: importer}
-			files := make([]*ast.File, 0, len(parsedPkg.Files))
-			for _, file := range parsedPkg.Files {
-				files = append(files, file)
-			}
-			checkedPkg, err := config.Check(pkg.ImportPath, fset, files, &typeInfo)
-			if err != nil {
-				return "", err
-			}
-			for _, file := range parsedPkg.Files {
-				for _, decl := range file.Decls {
-					switch d := decl.(type) {
-					case *ast.GenDecl:
-						switch d.Tok {
-						case token.CONST, token.VAR:
-							label := "var"
-							if d.Tok == token.CONST {
-								label = "const"
-							}
-							for _, spec := range d.Specs {
-								valueSpec, ok := spec.(*ast.ValueSpec)
-								if !ok {
-									continue
-								}
-								for _, name := range valueSpec.Names {
-									if ast.IsExported(name.Name) {
-										entry, err := publicValueDeclaration(label, name.Name, typeInfo.Defs[name], types.RelativeTo(checkedPkg))
-										if err != nil {
-											return "", err
-										}
-										entries = append(entries, entry)
-									}
-								}
-							}
-						case token.TYPE:
-							for _, spec := range d.Specs {
-								typeSpec, ok := spec.(*ast.TypeSpec)
-								if ok && ast.IsExported(typeSpec.Name.Name) {
-									entries = append(entries, typeDeclaration(fset, typeSpec))
-								}
-							}
-						}
-					case *ast.FuncDecl:
-						if d.Name == nil || !ast.IsExported(d.Name.Name) {
-							continue
-						}
-						signature := funcSignature(fset, d.Type)
-						if d.Recv == nil || len(d.Recv.List) == 0 {
-							entries = append(entries, fmt.Sprintf("func %s%s", d.Name.Name, signature))
-							continue
-						}
-						receiver := exprString(fset, d.Recv.List[0].Type)
-						entries = append(entries, fmt.Sprintf("method (%s) %s%s", receiver, d.Name.Name, signature))
-					}
-				}
-			}
 		}
 
 		sort.Strings(entries)
@@ -588,25 +451,7 @@ func boundaryCheck(ctx context.Context) error {
 			continue
 		}
 		for _, imp := range pkg.Imports {
-			if isStdlibImport(imp) {
-				continue
-			}
-			if !strings.HasPrefix(imp, modulePath) {
-				violations = append(violations, fmt.Sprintf("%s imports external package %s", pkg.ImportPath, imp))
-				continue
-			}
-			if !knownPackages[imp] {
-				violations = append(violations, fmt.Sprintf("%s imports missing in-module package %s", pkg.ImportPath, imp))
-			}
-			if strings.HasPrefix(imp, modulePath+"/cmd/") {
-				violations = append(violations, fmt.Sprintf("%s imports command package %s", pkg.ImportPath, imp))
-			}
-			if strings.HasPrefix(imp, modulePath+"/scripts/") && !strings.HasPrefix(pkg.ImportPath, modulePath+"/scripts/") {
-				violations = append(violations, fmt.Sprintf("%s imports tooling package %s", pkg.ImportPath, imp))
-			}
-			if strings.HasPrefix(pkg.ImportPath, modulePath+"/schema/") && strings.HasPrefix(imp, modulePath+"/") && !strings.HasPrefix(imp, modulePath+"/schema/") {
-				violations = append(violations, fmt.Sprintf("%s must stay schema-only but imports %s", pkg.ImportPath, imp))
-			}
+			violations = append(violations, importViolations(pkg.ImportPath, imp, modulePath, knownPackages)...)
 		}
 	}
 
@@ -856,4 +701,226 @@ func mustRepoRoot() string {
 		panic(err)
 	}
 	return root
+}
+
+func runPublicApi(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("public-api", flag.ContinueOnError)
+	writePath := fs.String("write", "", writeOutputHelp)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	pkgs, err := listPackages(ctx, false)
+	if err != nil {
+		return err
+	}
+	modulePath, err := modulePathFor(pkgs)
+	if err != nil {
+		return err
+	}
+	content, err := renderPublicAPI(modulePath, pkgs)
+	if err != nil {
+		return err
+	}
+	return writeOrStdout(*writePath, []byte(content))
+}
+
+func runDependencyInventory(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("dependency-inventory", flag.ContinueOnError)
+	writePath := fs.String("write", "", writeOutputHelp)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	content, err := renderDependencyInventory(ctx)
+	if err != nil {
+		return err
+	}
+	return writeJSON(*writePath, content)
+}
+
+func runLicenseInventory(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("license-inventory", flag.ContinueOnError)
+	writePath := fs.String("write", "", writeOutputHelp)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	content, err := renderLicenseInventory(ctx)
+	if err != nil {
+		return err
+	}
+	return writeJSON(*writePath, content)
+}
+
+func runTraceability(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("traceability", flag.ContinueOnError)
+	writePath := fs.String("write", "", writeOutputHelp)
+	atlasOutput := fs.String("atlas-output", "", "write atlas render output")
+	atlasMatrixOutput := fs.String("atlas-matrix-output", "", "write atlas proof matrix")
+	lopperOutput := fs.String("lopper-output", "", "write lopper render output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	content, renders, err := renderTraceability(ctx)
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(*writePath, content); err != nil {
+		return err
+	}
+	if *atlasOutput != "" {
+		if err := writeFile(*atlasOutput, renders["atlas"]); err != nil {
+			return err
+		}
+	}
+	if *atlasMatrixOutput != "" {
+		if err := writeFile(*atlasMatrixOutput, renders["atlas-matrix"]); err != nil {
+			return err
+		}
+	}
+	if *lopperOutput != "" {
+		if err := writeFile(*lopperOutput, renders["lopper"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func packagePublicAPI(pkg goListPackage, fset *token.FileSet, importer *sourceImporter) ([]string, error) {
+	filesByName := make(map[string]bool, len(pkg.GoFiles))
+	for _, name := range pkg.GoFiles {
+		filesByName[filepath.Base(name)] = true
+	}
+	parsed, err := parser.ParseDir(fset, pkg.Dir, func(info os.FileInfo) bool {
+		return !strings.HasSuffix(info.Name(), "_test.go") && filesByName[info.Name()]
+	}, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := []string{}
+	for _, parsedPkg := range parsed {
+		typeInfo := types.Info{Defs: make(map[*ast.Ident]types.Object)}
+		config := types.Config{Importer: importer}
+		files := make([]*ast.File, 0, len(parsedPkg.Files))
+		for _, file := range parsedPkg.Files {
+			files = append(files, file)
+		}
+		checkedPkg, err := config.Check(pkg.ImportPath, fset, files, &typeInfo)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range parsedPkg.Files {
+			fileEntries, err := exportedDeclarations(fset, file, typeInfo, checkedPkg)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, fileEntries...)
+		}
+	}
+	return entries, nil
+}
+
+func exportedDeclarations(fset *token.FileSet, file *ast.File, typeInfo types.Info, checkedPkg *types.Package) ([]string, error) {
+	var entries []string
+	for _, decl := range file.Decls {
+		declEntries, err := exportedDeclaration(fset, decl, typeInfo, checkedPkg)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, declEntries...)
+	}
+	return entries, nil
+}
+
+func exportedDeclaration(fset *token.FileSet, decl ast.Decl, typeInfo types.Info, checkedPkg *types.Package) ([]string, error) {
+	switch d := decl.(type) {
+	case *ast.GenDecl:
+		return exportedGeneralDeclaration(fset, d, typeInfo, checkedPkg)
+	case *ast.FuncDecl:
+		if d.Name == nil || !ast.IsExported(d.Name.Name) {
+			return nil, nil
+		}
+		signature := funcSignature(fset, d.Type)
+		if d.Recv == nil || len(d.Recv.List) == 0 {
+			return []string{fmt.Sprintf("func %s%s", d.Name.Name, signature)}, nil
+		}
+		receiver := exprString(fset, d.Recv.List[0].Type)
+		return []string{fmt.Sprintf("method (%s) %s%s", receiver, d.Name.Name, signature)}, nil
+	default:
+		return nil, nil
+	}
+}
+
+func exportedGeneralDeclaration(fset *token.FileSet, decl *ast.GenDecl, typeInfo types.Info, checkedPkg *types.Package) ([]string, error) {
+	var entries []string
+	switch decl.Tok {
+	case token.CONST, token.VAR:
+		return exportedValueSpecs(decl, typeInfo, checkedPkg)
+	case token.TYPE:
+		for _, spec := range decl.Specs {
+			typeSpec, ok := spec.(*ast.TypeSpec)
+			if ok && ast.IsExported(typeSpec.Name.Name) {
+				entries = append(entries, typeDeclaration(fset, typeSpec))
+			}
+		}
+	}
+	return entries, nil
+}
+
+func exportedValues(label string, spec *ast.ValueSpec, typeInfo types.Info, checkedPkg *types.Package) ([]string, error) {
+	var entries []string
+	for _, name := range spec.Names {
+		if !ast.IsExported(name.Name) {
+			continue
+		}
+		entry, err := publicValueDeclaration(label, name.Name, typeInfo.Defs[name], types.RelativeTo(checkedPkg))
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+func importViolations(packagePath, imp, modulePath string, knownPackages map[string]bool) []string {
+	var violations []string
+	if isStdlibImport(imp) {
+		return violations
+	}
+	if !strings.HasPrefix(imp, modulePath) {
+		violations = append(violations, fmt.Sprintf("%s imports external package %s", packagePath, imp))
+		return violations
+	}
+	if !knownPackages[imp] {
+		violations = append(violations, fmt.Sprintf("%s imports missing in-module package %s", packagePath, imp))
+	}
+	if strings.HasPrefix(imp, modulePath+"/cmd/") {
+		violations = append(violations, fmt.Sprintf("%s imports command package %s", packagePath, imp))
+	}
+	if strings.HasPrefix(imp, modulePath+scriptsPath) && !strings.HasPrefix(packagePath, modulePath+scriptsPath) {
+		violations = append(violations, fmt.Sprintf("%s imports tooling package %s", packagePath, imp))
+	}
+	if strings.HasPrefix(packagePath, modulePath+"/schema/") && strings.HasPrefix(imp, modulePath+"/") && !strings.HasPrefix(imp, modulePath+"/schema/") {
+		violations = append(violations, fmt.Sprintf("%s must stay schema-only but imports %s", packagePath, imp))
+	}
+	return violations
+}
+
+func exportedValueSpecs(decl *ast.GenDecl, typeInfo types.Info, checkedPkg *types.Package) ([]string, error) {
+	var entries []string
+	label := "var"
+	if decl.Tok == token.CONST {
+		label = "const"
+	}
+	for _, spec := range decl.Specs {
+		valueSpec, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		values, err := exportedValues(label, valueSpec, typeInfo, checkedPkg)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, values...)
+	}
+	return entries, nil
 }

@@ -3,21 +3,13 @@ module github.com/ben-ranford/stave
 
 [github.com/ben-ranford/stave]
 method (Program[M]) NewSession(ctx context.Context, opts SessionOptions) (*Prepared[M], error)
-method (ReduceContext) Deadline() (deadline time.Time, ok bool)
-method (ReduceContext) Done() <-chan struct{}
-method (ReduceContext) Err() error
-method (ReduceContext) Value(key any) any
-method (ViewContext) Deadline() (deadline time.Time, ok bool)
-method (ViewContext) Done() <-chan struct{}
-method (ViewContext) Err() error
-method (ViewContext) Value(key any) any
 type Prepared[M any] struct { Session *session.Session[M]; Actions *action.Registry; Capabilities capability.Manifest; Theme theme.Resolved; Config config.Config }
 type Program[M any] struct { Initial M; Reduce Reducer[M]; View View[M]; Actions *action.Registry; Theme theme.Theme; Config config.Config; Capabilities capability.Policy; Effects effect.Options; Observer observer.Observer; ModelPolicy state.ModelPolicy[M] }
-type ReduceContext struct { Context context.Context; SessionID string; Sequence uint64; Revision uint64 }
-type Reducer[M any] func(ReduceContext, M, event.Event) (M, []effect.Request, error)
+type ReduceContext struct { SessionID string; Sequence uint64; Revision uint64 }
+type Reducer[M any] func(context.Context, ReduceContext, M, event.Event) (M, []effect.Request, error)
 type SessionOptions struct { SessionID string; RuntimeDetected capability.Manifest; ClientOffered capability.Manifest; ClientPresent bool; UserOverrides capability.Overrides; Security capability.SecurityPolicy; Viewport layout.Size }
-type ViewContext struct { Context context.Context; SessionID string; Revision uint64; Capabilities capability.Manifest; Theme theme.Resolved; Viewport layout.Size }
-type View[M any] func(ViewContext, M) (semantic.Tree, error)
+type ViewContext struct { SessionID string; Revision uint64; Capabilities capability.Manifest; Theme theme.Resolved; Viewport layout.Size }
+type View[M any] func(context.Context, ViewContext, M) (semantic.Tree, error)
 
 [github.com/ben-ranford/stave/action]
 const ActionNotFound Code = "ACTION_NOT_FOUND"
@@ -543,7 +535,7 @@ const SchemaViolation untyped int = -32017
 const StaleTarget untyped int = -32011
 const UnsupportedVersion untyped int = -32002
 const Version untyped string = "1.0"
-func DecodeLine(line []byte, max int) (Request, error)
+func DecodeLine(line []byte, maxBytes int) (Request, error)
 func Errorf(code int, format string, args ...any) *Error
 func Marshal(v any) ([]byte, error)
 method (ID) Valid() bool
@@ -573,12 +565,14 @@ const OutputPlain Outputs = 2
 const OutputTerminal Outputs = 8
 func ANSI(text string, level capability.ColorLevel, fg string) string
 func Render(r Request) (Result, error)
+func RenderContext(ctx context.Context, r Request) (Result, error)
 func RenderSelected(r Request, outputs Outputs) (Result, error)
+func RenderSelectedContext(ctx context.Context, r Request, outputs Outputs) (Result, error)
 method (Writer) Render(s surface.Surface) (string, error)
 type Budgets struct { MaxBytes int; MaxCells int; MaxDepth int; MaxWork int }
 type EventContext struct { Reason string `json:"reason,omitempty"`; Focused semantic.NodeID `json:"focused,omitempty"`; Hovered semantic.NodeID `json:"hovered,omitempty"`; Revision uint64 `json:"revision,omitempty"` }
 type Outputs uint8
-type Request struct { Context context.Context; Tree semantic.Tree; Theme theme.Resolved; Capabilities capability.Manifest; Viewport layout.Size; Window layout.Rect; Previous *surface.Surface; Event EventContext; Budgets Budgets }
+type Request struct { Tree semantic.Tree; Theme theme.Resolved; Capabilities capability.Manifest; Viewport layout.Size; Window layout.Rect; Previous *surface.Surface; Event EventContext; Budgets Budgets }
 type Result struct { Viewport layout.Size; Capabilities capability.Manifest; ThemeHash string; Event EventContext; Plan layout.Plan; Surface surface.Surface; Patch surface.Patch; Plain string; Machine []byte; Terminal string }
 type Writer struct { Manifest capability.Manifest; ByteLimit int }
 
@@ -852,7 +846,7 @@ func New(w, h int) Surface
 func NewBounded(w, h, maxCells int) (Surface, error)
 func NewBuilder(w, h, maxCells int) (*Builder, error)
 method (*Builder) Surface() Surface
-method (*Builder) WithText(x, y int, text string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) error
+method (*Builder) WithText(x, y int, text string, options TextOptions) error
 method (*Surface) Apply(p Patch) error
 method (*Surface) Finalize()
 method (*Surface) Put(x, y int, c Cell)
@@ -864,8 +858,8 @@ method (Surface) Links() []string
 method (Surface) String() string
 method (Surface) Styles() []ResolvedStyle
 method (Surface) WithCell(x, y int, cell Cell) Surface
-method (Surface) WithStyledGrapheme(x, y int, grapheme string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) (Surface, error)
-method (Surface) WithText(x, y int, text string, style ResolvedStyle, link string, nodeID semantic.NodeID, generation uint32, clip layout.Rect) (Surface, error)
+method (Surface) WithStyledGrapheme(x, y int, grapheme string, options TextOptions) (Surface, error)
+method (Surface) WithText(x, y int, text string, options TextOptions) (Surface, error)
 type Builder struct {  }
 type Cell struct { Grapheme string `json:"grapheme,omitempty"`; Width uint8 `json:"width,omitempty"`; Continuation bool `json:"continuation,omitempty"`; Style StyleID `json:"style,omitempty"`; Link LinkID `json:"link,omitempty"`; NodeID semantic.NodeID `json:"nodeId,omitempty"`; Generation uint32 `json:"generation,omitempty"` }
 type LinkID uint32
@@ -875,6 +869,7 @@ type ResolvedStyle struct { Foreground string `json:"foreground,omitempty"`; Bac
 type Run struct { Offset int `json:"offset"`; Cells []Cell `json:"cells"` }
 type StyleID uint32
 type Surface struct { Width, Height int }
+type TextOptions struct { Style ResolvedStyle; Link string; NodeID semantic.NodeID; Generation uint32; Clip layout.Rect }
 
 [github.com/ben-ranford/stave/testfixture]
 func BrandTree(namespace, status string) (semantic.Node, error)

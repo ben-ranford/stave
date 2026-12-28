@@ -12,8 +12,8 @@ import (
 var ErrBatch = errors.New("batch requests are not supported")
 
 // DecodeLine validates exactly one bounded UTF-8 JSON-RPC request object.
-func DecodeLine(line []byte, max int) (Request, error) {
-	if max > 0 && len(line) > max {
+func DecodeLine(line []byte, maxBytes int) (Request, error) {
+	if maxBytes > 0 && len(line) > maxBytes {
 		return Request{}, fmt.Errorf("message exceeds limit")
 	}
 	if !utf8.Valid(line) {

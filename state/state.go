@@ -216,51 +216,25 @@ func Clone[T any](value T) (T, error) {
 }
 
 func normalizeVersions(v Versions, tree semantic.Tree) Versions {
-	if v.CheckpointSchema == "" {
-		v.CheckpointSchema = CheckpointSchemaVersion
-	}
+	defaultVersion(&v.CheckpointSchema, CheckpointSchemaVersion)
 	if v.SemanticSchema == "" {
 		v.SemanticSchema = tree.SchemaVersion()
 		if v.SemanticSchema == "" {
 			v.SemanticSchema = "stave.semantic/v1"
 		}
 	}
-	if v.EventSchema == "" {
-		v.EventSchema = event.SchemaVersion
-	}
-	if v.ReplaySchema == "" {
-		v.ReplaySchema = ReplaySchemaVersion
-	}
-	if v.JSONPolicy == "" {
-		v.JSONPolicy = canonical.JSONPolicyVersion
-	}
-	if v.NodeIDAlgorithm == "" {
-		v.NodeIDAlgorithm = semantic.NodeIDNormalizationPolicy
-	}
-	if v.WidthPolicy == "" {
-		v.WidthPolicy = DefaultWidthPolicy
-	}
-	if v.KeymapSchema == "" {
-		v.KeymapSchema = "stave.keymap/v1"
-	}
-	if v.ModuleSchema == "" {
-		v.ModuleSchema = "stave.module/v1"
-	}
-	if v.ProtocolSchema == "" {
-		v.ProtocolSchema = "stave.protocol/v1"
-	}
-	if v.CanonicalSchema == "" {
-		v.CanonicalSchema = canonical.JSONPolicyVersion
-	}
-	if v.EffectSchema == "" {
-		v.EffectSchema = "stave.effect/v1"
-	}
-	if v.EventAlgorithm == "" {
-		v.EventAlgorithm = "stave-event-v1"
-	}
-	if v.CheckpointSchemaVersion == "" {
-		v.CheckpointSchemaVersion = CheckpointSchemaVersion
-	}
+	defaultVersion(&v.EventSchema, event.SchemaVersion)
+	defaultVersion(&v.ReplaySchema, ReplaySchemaVersion)
+	defaultVersion(&v.JSONPolicy, canonical.JSONPolicyVersion)
+	defaultVersion(&v.NodeIDAlgorithm, semantic.NodeIDNormalizationPolicy)
+	defaultVersion(&v.WidthPolicy, DefaultWidthPolicy)
+	defaultVersion(&v.KeymapSchema, "stave.keymap/v1")
+	defaultVersion(&v.ModuleSchema, "stave.module/v1")
+	defaultVersion(&v.ProtocolSchema, "stave.protocol/v1")
+	defaultVersion(&v.CanonicalSchema, canonical.JSONPolicyVersion)
+	defaultVersion(&v.EffectSchema, "stave.effect/v1")
+	defaultVersion(&v.EventAlgorithm, "stave-event-v1")
+	defaultVersion(&v.CheckpointSchemaVersion, CheckpointSchemaVersion)
 	return v
 }
 
@@ -378,4 +352,10 @@ func toAny(value any) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func defaultVersion(version *string, fallback string) {
+	if *version == "" {
+		*version = fallback
+	}
 }

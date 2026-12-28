@@ -49,39 +49,15 @@ func Execute(ctx context.Context, transcript Transcript, apply ApplyFunc) (Trans
 	if apply == nil {
 		return Transcript{}, fmt.Errorf("replay apply function is required")
 	}
-	if transcript.SchemaVersion != SchemaVersion {
-		return Transcript{}, &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "schemaVersion", Expected: SchemaVersion, Actual: transcript.SchemaVersion}
-	}
-	if err := state.ValidateSupportedVersions(transcript.Versions); err != nil {
-		return Transcript{}, &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "versions", Expected: "supported runtime versions", Actual: transcript.Versions}
-	}
-	if err := transcript.Initial.VerifyChecksum(); err != nil {
-		return Transcript{}, &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.checksum", Expected: "valid", Actual: err.Error()}
-	}
-	if transcript.Initial.SchemaVersion == "" || transcript.Initial.SessionID != transcript.SessionID {
-		return Transcript{}, &Divergence{Code: DivergenceSessionID, Index: -1, Field: "initial.sessionId", Expected: transcript.SessionID, Actual: transcript.Initial.SessionID}
-	}
-	if err := compareVersions(-1, transcript.Versions, transcript.Initial.Versions); err != nil {
+	if err := validateInitialTranscript(transcript); err != nil {
 		return Transcript{}, err
 	}
 	actual := NewTranscript(transcript.SessionID, transcript.Versions, transcript.Initial)
 	checkpoint := transcript.Initial
 	for i, want := range transcript.Records {
-		if want.SchemaVersion != SchemaVersion {
-			return actual, &Divergence{Code: DivergenceSchemaVersion, Index: i, Field: "record.schemaVersion", Expected: SchemaVersion, Actual: want.SchemaVersion}
-		}
-		if err := want.Event.Validate(); err != nil {
-			return Transcript{}, fmt.Errorf("replay record %d: %w", i, err)
-		}
-		prior := Digest{Sequence: checkpoint.Sequence, Revision: checkpoint.Revision, Hashes: checkpoint.Hashes, DiagnosticCount: checkpoint.DiagnosticCount}
-		if err := compareDigestValue(i, "prior", want.Prior, prior); err != nil {
-			return actual, err
-		}
-		if want.Event.Sequence != want.Prior.Sequence+1 || want.Result.Sequence != want.Event.Sequence {
-			return actual, &Divergence{Code: DivergenceSequence, Index: i, Field: "event.sequence", Expected: want.Prior.Sequence + 1, Actual: want.Event.Sequence}
-		}
-		if want.Result.Revision < want.Prior.Revision || want.Result.Revision > want.Prior.Revision+1 || want.Event.Revision != want.Result.Revision {
-			return actual, &Divergence{Code: DivergenceRevision, Index: i, Field: "event.revision", Expected: want.Result.Revision, Actual: want.Event.Revision}
+		prior, failureTranscript, err := validateExecutionRecord(i, want, checkpoint, actual)
+		if err != nil {
+			return failureTranscript, err
 		}
 		select {
 		case <-ctx.Done():
@@ -92,13 +68,10 @@ func Execute(ctx context.Context, transcript Transcript, apply ApplyFunc) (Trans
 		if err != nil {
 			return Transcript{}, fmt.Errorf("replay record %d: %w", i, err)
 		}
-		if next.SchemaVersion != checkpoint.SchemaVersion || next.SessionID != transcript.SessionID {
-			return Transcript{}, &Divergence{Code: DivergenceSessionID, Index: i, Field: "result.sessionId", Expected: transcript.SessionID, Actual: next.SessionID}
+		if err := validateReplaySession(i, checkpoint, next, transcript.SessionID); err != nil {
+			return Transcript{}, err
 		}
-		if err := next.VerifyChecksum(); err != nil {
-			return actual, &Divergence{Code: DivergenceCheckpoint, Index: i, Field: "result.checksum", Expected: "valid", Actual: err.Error()}
-		}
-		if err := compareVersions(i, transcript.Versions, next.Versions); err != nil {
+		if err := validateReplayCheckpoint(i, transcript.Versions, next); err != nil {
 			return actual, err
 		}
 		result := Digest{Sequence: next.Sequence, Revision: next.Revision, Hashes: next.Hashes, DiagnosticCount: next.DiagnosticCount}
@@ -208,96 +181,14 @@ func Encode(record Record) ([]byte, error) {
 }
 
 func Validate(expected, actual Transcript) error {
-	if expected.SchemaVersion != actual.SchemaVersion {
-		return &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "schemaVersion", Expected: expected.SchemaVersion, Actual: actual.SchemaVersion}
-	}
-	if expected.SessionID != actual.SessionID {
-		return &Divergence{Code: DivergenceSessionID, Index: -1, Field: "sessionId", Expected: expected.SessionID, Actual: actual.SessionID}
-	}
-	if err := expected.Initial.VerifyChecksum(); err != nil {
-		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "expected.initial.checksum", Expected: "valid", Actual: err.Error()}
-	}
-	if err := actual.Initial.VerifyChecksum(); err != nil {
-		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "actual.initial.checksum", Expected: "valid", Actual: err.Error()}
-	}
-	if err := compareVersions(-1, expected.Versions, actual.Versions); err != nil {
-		return err
-	}
-	if expected.Initial.Checksum != actual.Initial.Checksum {
-		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.checksum", Expected: expected.Initial.Checksum, Actual: actual.Initial.Checksum}
-	}
-	if expected.Initial.Sequence != actual.Initial.Sequence {
-		return &Divergence{Code: DivergenceSequence, Index: -1, Field: "initial.sequence", Expected: expected.Initial.Sequence, Actual: actual.Initial.Sequence}
-	}
-	if expected.Initial.Revision != actual.Initial.Revision {
-		return &Divergence{Code: DivergenceRevision, Index: -1, Field: "initial.revision", Expected: expected.Initial.Revision, Actual: actual.Initial.Revision}
-	}
-	if expected.Initial.DiagnosticCount != actual.Initial.DiagnosticCount {
-		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.diagnosticCount", Expected: expected.Initial.DiagnosticCount, Actual: actual.Initial.DiagnosticCount}
-	}
-	if err := compareDigest(-1, "initial.hashes", expected.Initial.Hashes, actual.Initial.Hashes); err != nil {
+	if err := validateInitialCheckpoints(expected, actual); err != nil {
 		return err
 	}
 	if len(expected.Records) != len(actual.Records) {
 		return &Divergence{Code: DivergenceRecordCount, Index: min(len(expected.Records), len(actual.Records)), Field: "records", Expected: len(expected.Records), Actual: len(actual.Records)}
 	}
 	for i := range expected.Records {
-		want := expected.Records[i]
-		got := actual.Records[i]
-		if want.SchemaVersion != got.SchemaVersion {
-			return &Divergence{Code: DivergenceSchemaVersion, Index: i, Field: "record.schemaVersion", Expected: want.SchemaVersion, Actual: got.SchemaVersion}
-		}
-		if !event.Equal(want.Event, got.Event) {
-			remap := extractRemap(want.Event)
-			if remap == nil {
-				remap = extractRemap(got.Event)
-			}
-			return &Divergence{
-				Code:     DivergenceEvent,
-				Index:    i,
-				Field:    "event",
-				Expected: want.Event,
-				Actual:   got.Event,
-				Remap:    remap,
-			}
-		}
-		if want.Delivery != got.Delivery || want.CompletionIndex != got.CompletionIndex {
-			return &Divergence{
-				Code:     DivergenceDelivery,
-				Index:    i,
-				Field:    "delivery",
-				Expected: fmt.Sprintf("%s/%d", want.Delivery, want.CompletionIndex),
-				Actual:   fmt.Sprintf("%s/%d", got.Delivery, got.CompletionIndex),
-			}
-		}
-		if err := compareDigestValue(i, "prior", want.Prior, got.Prior); err != nil {
-			return err
-		}
-		if i == 0 {
-			initial := Digest{Sequence: expected.Initial.Sequence, Revision: expected.Initial.Revision, Hashes: expected.Initial.Hashes, DiagnosticCount: expected.Initial.DiagnosticCount}
-			if err := compareDigestValue(i, "prior.initial", initial, want.Prior); err != nil {
-				return err
-			}
-		} else {
-			prev := expected.Records[i-1].Result
-			if err := compareDigestValue(i, "prior.chain", prev, want.Prior); err != nil {
-				return err
-			}
-			actualPrev := actual.Records[i-1].Result
-			if err := compareDigestValue(i, "actual.prior.chain", actualPrev, got.Prior); err != nil {
-				return err
-			}
-		}
-		if want.Event.Sequence != want.Prior.Sequence+1 || want.Event.Sequence != want.Result.Sequence || want.Event.Revision != want.Result.Revision {
-			return &Divergence{Code: DivergenceSequence, Index: i, Field: "event.sequenceRevision", Expected: fmt.Sprintf("%d/%d", want.Result.Sequence, want.Result.Revision), Actual: fmt.Sprintf("%d/%d", want.Event.Sequence, want.Event.Revision)}
-		}
-		if want.Result.Sequence != got.Result.Sequence {
-			return &Divergence{Code: DivergenceSequence, Index: i, Field: "result.sequence", Expected: want.Result.Sequence, Actual: got.Result.Sequence}
-		}
-		if want.Result.Revision != got.Result.Revision {
-			return &Divergence{Code: DivergenceRevision, Index: i, Field: "result.revision", Expected: want.Result.Revision, Actual: got.Result.Revision}
-		}
-		if err := compareDigestValue(i, "result", want.Result, got.Result); err != nil {
+		if err := validateRecord(i, expected, actual); err != nil {
 			return err
 		}
 	}
@@ -388,9 +279,162 @@ func extractRemap(ev event.Event) *RemapMetadata {
 	}
 }
 
-func min(a, b int) int {
-	if a < b {
-		return a
+func validateInitialTranscript(transcript Transcript) error {
+	if transcript.SchemaVersion != SchemaVersion {
+		return &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "schemaVersion", Expected: SchemaVersion, Actual: transcript.SchemaVersion}
 	}
-	return b
+	if err := state.ValidateSupportedVersions(transcript.Versions); err != nil {
+		return &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "versions", Expected: "supported runtime versions", Actual: transcript.Versions}
+	}
+	if err := transcript.Initial.VerifyChecksum(); err != nil {
+		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.checksum", Expected: "valid", Actual: err.Error()}
+	}
+	if transcript.Initial.SchemaVersion == "" || transcript.Initial.SessionID != transcript.SessionID {
+		return &Divergence{Code: DivergenceSessionID, Index: -1, Field: "initial.sessionId", Expected: transcript.SessionID, Actual: transcript.Initial.SessionID}
+	}
+	if err := compareVersions(-1, transcript.Versions, transcript.Initial.Versions); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateExecutionRecord(i int, want Record, checkpoint state.Checkpoint, actual Transcript) (Digest, Transcript, error) {
+	var prior Digest
+	if want.SchemaVersion != SchemaVersion {
+		return prior, actual, &Divergence{Code: DivergenceSchemaVersion, Index: i, Field: "record.schemaVersion", Expected: SchemaVersion, Actual: want.SchemaVersion}
+	}
+	if err := want.Event.Validate(); err != nil {
+		return prior, Transcript{}, fmt.Errorf("replay record %d: %w", i, err)
+	}
+	prior = Digest{Sequence: checkpoint.Sequence, Revision: checkpoint.Revision, Hashes: checkpoint.Hashes, DiagnosticCount: checkpoint.DiagnosticCount}
+	if err := compareDigestValue(i, "prior", want.Prior, prior); err != nil {
+		return prior, actual, err
+	}
+	if want.Event.Sequence != want.Prior.Sequence+1 || want.Result.Sequence != want.Event.Sequence {
+		return prior, actual, &Divergence{Code: DivergenceSequence, Index: i, Field: "event.sequence", Expected: want.Prior.Sequence + 1, Actual: want.Event.Sequence}
+	}
+	if want.Result.Revision < want.Prior.Revision || want.Result.Revision > want.Prior.Revision+1 || want.Event.Revision != want.Result.Revision {
+		return prior, actual, &Divergence{Code: DivergenceRevision, Index: i, Field: "event.revision", Expected: want.Result.Revision, Actual: want.Event.Revision}
+	}
+	return prior, Transcript{}, nil
+}
+
+func validateInitialCheckpoints(expected, actual Transcript) error {
+	if expected.SchemaVersion != actual.SchemaVersion {
+		return &Divergence{Code: DivergenceSchemaVersion, Index: -1, Field: "schemaVersion", Expected: expected.SchemaVersion, Actual: actual.SchemaVersion}
+	}
+	if expected.SessionID != actual.SessionID {
+		return &Divergence{Code: DivergenceSessionID, Index: -1, Field: "sessionId", Expected: expected.SessionID, Actual: actual.SessionID}
+	}
+	if err := expected.Initial.VerifyChecksum(); err != nil {
+		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "expected.initial.checksum", Expected: "valid", Actual: err.Error()}
+	}
+	if err := actual.Initial.VerifyChecksum(); err != nil {
+		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "actual.initial.checksum", Expected: "valid", Actual: err.Error()}
+	}
+	if err := compareVersions(-1, expected.Versions, actual.Versions); err != nil {
+		return err
+	}
+	if expected.Initial.Checksum != actual.Initial.Checksum {
+		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.checksum", Expected: expected.Initial.Checksum, Actual: actual.Initial.Checksum}
+	}
+	if expected.Initial.Sequence != actual.Initial.Sequence {
+		return &Divergence{Code: DivergenceSequence, Index: -1, Field: "initial.sequence", Expected: expected.Initial.Sequence, Actual: actual.Initial.Sequence}
+	}
+	if expected.Initial.Revision != actual.Initial.Revision {
+		return &Divergence{Code: DivergenceRevision, Index: -1, Field: "initial.revision", Expected: expected.Initial.Revision, Actual: actual.Initial.Revision}
+	}
+	if expected.Initial.DiagnosticCount != actual.Initial.DiagnosticCount {
+		return &Divergence{Code: DivergenceCheckpoint, Index: -1, Field: "initial.diagnosticCount", Expected: expected.Initial.DiagnosticCount, Actual: actual.Initial.DiagnosticCount}
+	}
+	if err := compareDigest(-1, "initial.hashes", expected.Initial.Hashes, actual.Initial.Hashes); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateRecord(i int, expected, actual Transcript) error {
+	want := expected.Records[i]
+	got := actual.Records[i]
+	if want.SchemaVersion != got.SchemaVersion {
+		return &Divergence{Code: DivergenceSchemaVersion, Index: i, Field: "record.schemaVersion", Expected: want.SchemaVersion, Actual: got.SchemaVersion}
+	}
+	if !event.Equal(want.Event, got.Event) {
+		remap := extractRemap(want.Event)
+		if remap == nil {
+			remap = extractRemap(got.Event)
+		}
+		return &Divergence{
+			Code:     DivergenceEvent,
+			Index:    i,
+			Field:    "event",
+			Expected: want.Event,
+			Actual:   got.Event,
+			Remap:    remap,
+		}
+	}
+	if want.Delivery != got.Delivery || want.CompletionIndex != got.CompletionIndex {
+		return &Divergence{
+			Code:     DivergenceDelivery,
+			Index:    i,
+			Field:    "delivery",
+			Expected: fmt.Sprintf("%s/%d", want.Delivery, want.CompletionIndex),
+			Actual:   fmt.Sprintf("%s/%d", got.Delivery, got.CompletionIndex),
+		}
+	}
+	if err := compareDigestValue(i, "prior", want.Prior, got.Prior); err != nil {
+		return err
+	}
+	if err := validateRecordChain(i, expected, actual, want, got); err != nil {
+		return err
+	}
+	if want.Event.Sequence != want.Prior.Sequence+1 || want.Event.Sequence != want.Result.Sequence || want.Event.Revision != want.Result.Revision {
+		return &Divergence{Code: DivergenceSequence, Index: i, Field: "event.sequenceRevision", Expected: fmt.Sprintf("%d/%d", want.Result.Sequence, want.Result.Revision), Actual: fmt.Sprintf("%d/%d", want.Event.Sequence, want.Event.Revision)}
+	}
+	if want.Result.Sequence != got.Result.Sequence {
+		return &Divergence{Code: DivergenceSequence, Index: i, Field: "result.sequence", Expected: want.Result.Sequence, Actual: got.Result.Sequence}
+	}
+	if want.Result.Revision != got.Result.Revision {
+		return &Divergence{Code: DivergenceRevision, Index: i, Field: "result.revision", Expected: want.Result.Revision, Actual: got.Result.Revision}
+	}
+	if err := compareDigestValue(i, "result", want.Result, got.Result); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateRecordChain(i int, expected, actual Transcript, want, got Record) error {
+	if i == 0 {
+		initial := Digest{Sequence: expected.Initial.Sequence, Revision: expected.Initial.Revision, Hashes: expected.Initial.Hashes, DiagnosticCount: expected.Initial.DiagnosticCount}
+		if err := compareDigestValue(i, "prior.initial", initial, want.Prior); err != nil {
+			return err
+		}
+	} else {
+		prev := expected.Records[i-1].Result
+		if err := compareDigestValue(i, "prior.chain", prev, want.Prior); err != nil {
+			return err
+		}
+		actualPrev := actual.Records[i-1].Result
+		if err := compareDigestValue(i, "actual.prior.chain", actualPrev, got.Prior); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateReplayCheckpoint(i int, versions state.Versions, next state.Checkpoint) error {
+	if err := next.VerifyChecksum(); err != nil {
+		return &Divergence{Code: DivergenceCheckpoint, Index: i, Field: "result.checksum", Expected: "valid", Actual: err.Error()}
+	}
+	if err := compareVersions(i, versions, next.Versions); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateReplaySession(i int, checkpoint, next state.Checkpoint, sessionID string) error {
+	if next.SchemaVersion != checkpoint.SchemaVersion || next.SessionID != sessionID {
+		return &Divergence{Code: DivergenceSessionID, Index: i, Field: "result.sessionId", Expected: sessionID, Actual: next.SessionID}
+	}
+	return nil
 }

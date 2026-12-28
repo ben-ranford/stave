@@ -553,49 +553,12 @@ func NewTree(revision uint64, root Node) (Tree, error) {
 }
 func (t Tree) Validate() error {
 	seen := map[NodeID]uint32{}
-	var walk func(Node, int) error
-	walk = func(n Node, d int) error {
-		if d > 1024 {
-			return errors.New("resource limit: depth")
-		}
-		if !n.id.Valid() {
-			return errors.New("invalid node id")
-		}
-		if g, ok := seen[n.id]; ok {
-			return fmt.Errorf("duplicate node id %s generations %d/%d", n.id, g, n.generation)
-		}
-		seen[n.id] = n.generation
-		for _, r := range n.relations {
-			if !r.Target.Valid() {
-				return errors.New("invalid relation target")
-			}
-		}
-		for _, c := range n.children {
-			if err := walk(c, d+1); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk(t.root, 0); err != nil {
+	if err := validateTreeNode(t.root, 0, seen); err != nil {
 		return err
 	}
-	var check func(Node) error
-	check = func(n Node) error {
-		for _, r := range n.relations {
-			if _, ok := seen[r.Target]; !ok {
-				return fmt.Errorf("dangling relation %s", r.Target)
-			}
-		}
-		for _, c := range n.children {
-			if err := check(c); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return check(t.root)
+	return validateTreeRelations(t.root, seen)
 }
+
 func (t Tree) Root() Node            { return t.root }
 func (t Tree) Revision() uint64      { return t.revision }
 func (t Tree) Hash() string          { return hex.EncodeToString(t.hash[:]) }
@@ -643,3 +606,41 @@ func (t Tree) snapshot() any {
 	}{t.schemaVersion, t.revision, t.root.snap()}
 }
 func (t Tree) MarshalJSON() ([]byte, error) { return json.Marshal(t.snapshot()) }
+
+func validateTreeNode(n Node, d int, seen map[NodeID]uint32) error {
+	if d > 1024 {
+		return errors.New("resource limit: depth")
+	}
+	if !n.id.Valid() {
+		return errors.New("invalid node id")
+	}
+	if g, ok := seen[n.id]; ok {
+		return fmt.Errorf("duplicate node id %s generations %d/%d", n.id, g, n.generation)
+	}
+	seen[n.id] = n.generation
+	for _, r := range n.relations {
+		if !r.Target.Valid() {
+			return errors.New("invalid relation target")
+		}
+	}
+	for _, c := range n.children {
+		if err := validateTreeNode(c, d+1, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTreeRelations(n Node, seen map[NodeID]uint32) error {
+	for _, r := range n.relations {
+		if _, ok := seen[r.Target]; !ok {
+			return fmt.Errorf("dangling relation %s", r.Target)
+		}
+	}
+	for _, c := range n.children {
+		if err := validateTreeRelations(c, seen); err != nil {
+			return err
+		}
+	}
+	return nil
+}

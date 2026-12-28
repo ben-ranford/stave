@@ -17,25 +17,17 @@ import (
 
 func testNode(t *testing.T, role semantic.Role, name string, meta map[string]string, children ...semantic.Node) semantic.Node {
 	t.Helper()
-	return testNodeWith(t, role, name, meta, semantic.Flags{Visible: true}, semantic.StyleIntent{}, nil, children...)
+	return testNodeWith(t, semantic.NodeSpec{Role: role, Name: name, Metadata: meta, Flags: semantic.Flags{Visible: true}, Children: children})
 }
 
-func testNodeWith(t *testing.T, role semantic.Role, name string, meta map[string]string, flags semantic.Flags, style semantic.StyleIntent, states []semantic.State, children ...semantic.Node) semantic.Node {
+func testNodeWith(t *testing.T, spec semantic.NodeSpec) semantic.Node {
 	t.Helper()
-	id, err := semantic.NodeIDFor(semantic.NodeKey{AppNamespace: "app", View: "main", Kind: string(role), Entity: name, Slot: "slot"})
+	id, err := semantic.NodeIDFor(semantic.NodeKey{AppNamespace: "app", View: "main", Kind: string(spec.Role), Entity: spec.Name, Slot: "slot"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := semantic.NewNode(semantic.NodeSpec{
-		ID:       id,
-		Role:     role,
-		Name:     name,
-		Metadata: meta,
-		Children: children,
-		Flags:    flags,
-		Style:    style,
-		States:   states,
-	})
+	spec.ID = id
+	n, err := semantic.NewNode(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,9 +210,8 @@ func TestRenderRequestIsExplicitAndDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := Request{
-		Context: context.Background(),
-		Tree:    tree,
-		Theme:   testTheme(t, capability.ColorTrueColor, capability.UnicodeFull),
+		Tree:  tree,
+		Theme: testTheme(t, capability.ColorTrueColor, capability.UnicodeFull),
 		Capabilities: capability.Manifest{
 			TTY:        true,
 			Color:      capability.ColorTrueColor,
@@ -268,7 +259,7 @@ func TestRenderSelectedPreservesDefaultAndOmitsUnselectedProducts(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Context: context.Background(), Tree: tree, Theme: testTheme(t, capability.ColorTrueColor, capability.UnicodeFull), Capabilities: capability.Manifest{TTY: true, Color: capability.ColorTrueColor, Unicode: capability.UnicodeFull, Width: 20, Height: 4, Limits: capability.Limits{MaxTreeNodes: 64, MaxMessageBytes: 1 << 20}}, Viewport: layout.Size{Width: 20, Height: 4}}
+	req := Request{Tree: tree, Theme: testTheme(t, capability.ColorTrueColor, capability.UnicodeFull), Capabilities: capability.Manifest{TTY: true, Color: capability.ColorTrueColor, Unicode: capability.UnicodeFull, Width: 20, Height: 4, Limits: capability.Limits{MaxTreeNodes: 64, MaxMessageBytes: 1 << 20}}, Viewport: layout.Size{Width: 20, Height: 4}}
 	all, err := Render(req)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +313,7 @@ func TestRenderSelectedPreservesDefaultAndOmitsUnselectedProducts(t *testing.T) 
 func TestMachineAndPlainOutputsAvoidANSIAndPreserveSemantics(t *testing.T) {
 	t.Parallel()
 	root := testNode(t, "application", "Status", map[string]string{"layout.kind": "stack"},
-		testNodeWith(t, "status", "OK", nil, semantic.Flags{Visible: true}, semantic.StyleIntent{Role: "success"}, []semantic.State{"success"}),
+		testNodeWith(t, semantic.NodeSpec{Role: "status", Name: "OK", Flags: semantic.Flags{Visible: true}, Style: semantic.StyleIntent{Role: "success"}, States: []semantic.State{"success"}}),
 		testNode(t, "text", "pi", nil),
 	)
 	tree, err := semantic.NewTree(1, root)
@@ -361,8 +352,8 @@ func TestMachineAndPlainOutputsAvoidANSIAndPreserveSemantics(t *testing.T) {
 func TestRenderConsumesStyleIntentAndStatusVariantsAcrossColorModes(t *testing.T) {
 	t.Parallel()
 	root := testNode(t, "application", "App", map[string]string{"layout.kind": "stack"},
-		testNodeWith(t, "status", "Healthy", nil, semantic.Flags{Visible: true}, semantic.StyleIntent{Role: "success"}, []semantic.State{"success"}),
-		testNodeWith(t, "text", "Accent", nil, semantic.Flags{Visible: true}, semantic.StyleIntent{Role: "accent"}, nil),
+		testNodeWith(t, semantic.NodeSpec{Role: "status", Name: "Healthy", Flags: semantic.Flags{Visible: true}, Style: semantic.StyleIntent{Role: "success"}, States: []semantic.State{"success"}}),
+		testNodeWith(t, semantic.NodeSpec{Role: "text", Name: "Accent", Flags: semantic.Flags{Visible: true}, Style: semantic.StyleIntent{Role: "accent"}, States: nil}),
 	)
 	tree, err := semantic.NewTree(1, root)
 	if err != nil {
@@ -412,8 +403,8 @@ func TestRenderOmitsHiddenAndOffscreenNodes(t *testing.T) {
 	t.Parallel()
 	root := testNode(t, "application", "App", map[string]string{"layout.kind": "stack"},
 		testNode(t, "text", "Visible", nil),
-		testNodeWith(t, "text", "Hidden", nil, semantic.Flags{Visible: false}, semantic.StyleIntent{}, nil),
-		testNodeWith(t, "text", "Offscreen", nil, semantic.Flags{Visible: true, Offscreen: true}, semantic.StyleIntent{}, nil),
+		testNodeWith(t, semantic.NodeSpec{Role: "text", Name: "Hidden", Flags: semantic.Flags{Visible: false}, Style: semantic.StyleIntent{}, States: nil}),
+		testNodeWith(t, semantic.NodeSpec{Role: "text", Name: "Offscreen", Flags: semantic.Flags{Visible: true, Offscreen: true}, Style: semantic.StyleIntent{}, States: nil}),
 	)
 	tree, err := semantic.NewTree(2, root)
 	if err != nil {
@@ -451,7 +442,7 @@ func TestWriterSanitizesHostileCellContentAndNarrowResize(t *testing.T) {
 	t.Parallel()
 	grid := surface.New(12, 1)
 	var err error
-	grid, err = grid.WithText(0, 0, "a\x1b]52;c;secret\x07b", surface.ResolvedStyle{Foreground: "#ff0000"}, "", semantic.NodeID("n1_iiiiiiiiiiiiiiiiiiiiiiiiii"), 1, layout.Rect{Width: 12, Height: 1})
+	grid, err = grid.WithText(0, 0, "a\x1b]52;c;secret\x07b", surface.TextOptions{Style: surface.ResolvedStyle{Foreground: "#ff0000"}, Link: "", NodeID: semantic.NodeID("n1_iiiiiiiiiiiiiiiiiiiiiiiiii"), Generation: 1, Clip: layout.Rect{Width: 12, Height: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +505,7 @@ func TestWriterExactANSISequenceFixture(t *testing.T) {
 	t.Parallel()
 	grid := surface.New(3, 1)
 	var err error
-	grid, err = grid.WithText(0, 0, "go", surface.ResolvedStyle{Foreground: "#ff0000", Background: "#0000ff", Bold: true}, "", semantic.NodeID("n1_hhhhhhhhhhhhhhhhhhhhhhhhhh"), 1, layout.Rect{Width: 3, Height: 1})
+	grid, err = grid.WithText(0, 0, "go", surface.TextOptions{Style: surface.ResolvedStyle{Foreground: "#ff0000", Background: "#0000ff", Bold: true}, Link: "", NodeID: semantic.NodeID("n1_hhhhhhhhhhhhhhhhhhhhhhhhhh"), Generation: 1, Clip: layout.Rect{Width: 3, Height: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,4 +627,15 @@ func testNodeBench(tb testing.TB, role semantic.Role, name string, meta map[stri
 		tb.Fatal(err)
 	}
 	return n
+}
+
+func TestExplicitRenderContextsObserveCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := RenderContext(ctx, Request{}); err != context.Canceled {
+		t.Fatalf("RenderContext error = %v", err)
+	}
+	if _, err := RenderSelectedContext(ctx, Request{}, OutputPlain); err != context.Canceled {
+		t.Fatalf("RenderSelectedContext error = %v", err)
+	}
 }

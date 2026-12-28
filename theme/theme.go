@@ -16,6 +16,24 @@ import (
 	"github.com/ben-ranford/stave/internal/width"
 )
 
+const ansi16Prefix = "ansi16:"
+
+const ansi256Prefix = "ansi256:"
+
+const asciiSuffix = ".ascii"
+
+const brandBannerTerminal = "brand.banner.terminal"
+
+const brandMark = "brand.mark"
+
+const brandMarkASCII = "brand.mark.ascii"
+
+const inkPrimaryRole = "ink.primary"
+
+const surfaceInsetRole = "surface.inset"
+
+const surfaceCanvasRole = "surface.canvas"
+
 type TokenID string
 type Mode string
 type Density string
@@ -89,8 +107,8 @@ type Resolved struct {
 }
 
 var requiredRoles = [...]TokenID{
-	"surface.canvas", "surface.raised", "surface.overlay", "surface.inset", "surface.hover", "surface.selected",
-	"ink.primary", "ink.secondary", "ink.tertiary", "ink.inverse", "ink.link", "ink.code",
+	surfaceCanvasRole, "surface.raised", "surface.overlay", surfaceInsetRole, "surface.hover", "surface.selected",
+	inkPrimaryRole, "ink.secondary", "ink.tertiary", "ink.inverse", "ink.link", "ink.code",
 	"border.subtle", "border.default", "border.strong", "border.focus",
 	"action.primary.fg", "action.primary.bg", "action.primary.border",
 	"action.secondary.fg", "action.secondary.bg", "action.secondary.border",
@@ -109,7 +127,7 @@ var requiredRoles = [...]TokenID{
 	"table.header", "form.label", "overlay.backdrop", "progress.track", "focus.ring",
 }
 
-var requiredAssets = []string{"brand.mark", "brand.mark.ascii", "brand.banner.terminal"}
+var requiredAssets = []string{brandMark, brandMarkASCII, brandBannerTerminal}
 
 const MinimumSemanticContrast = 3.0
 
@@ -119,16 +137,16 @@ type ContrastPair struct {
 }
 
 var requiredContrastPairs = [...]ContrastPair{
-	{"ink.primary", "surface.canvas"},
-	{"ink.secondary", "surface.canvas"},
-	{"ink.tertiary", "surface.canvas"},
+	{inkPrimaryRole, surfaceCanvasRole},
+	{"ink.secondary", surfaceCanvasRole},
+	{"ink.tertiary", surfaceCanvasRole},
 	{"ink.inverse", "surface.raised"},
-	{"ink.link", "surface.canvas"},
-	{"ink.code", "surface.inset"},
-	{"ink.primary", "surface.overlay"},
-	{"ink.primary", "surface.inset"},
-	{"ink.primary", "surface.hover"},
-	{"ink.primary", "surface.selected"},
+	{"ink.link", surfaceCanvasRole},
+	{"ink.code", surfaceInsetRole},
+	{inkPrimaryRole, "surface.overlay"},
+	{inkPrimaryRole, surfaceInsetRole},
+	{inkPrimaryRole, "surface.hover"},
+	{inkPrimaryRole, "surface.selected"},
 	{"action.primary.fg", "action.primary.bg"},
 	{"action.secondary.fg", "action.secondary.bg"},
 	{"action.destructive.fg", "action.destructive.bg"},
@@ -137,8 +155,8 @@ var requiredContrastPairs = [...]ContrastPair{
 	{"status.failure.fg", "status.failure.bg"},
 	{"status.unknown.fg", "status.unknown.bg"},
 	{"domain.primary.fg", "domain.primary.bg"},
-	{"table.header", "surface.canvas"},
-	{"form.label", "surface.canvas"},
+	{"table.header", surfaceCanvasRole},
+	{"form.label", surfaceCanvasRole},
 }
 
 func RequiredRoleIDs() []TokenID { return append([]TokenID(nil), requiredRoles[:]...) }
@@ -168,73 +186,17 @@ func (t Theme) Resolve(mode Mode, density Density, c capability.Manifest) (Resol
 		assets:  make(map[string]AssetRef, len(t.Assets)),
 	}
 
-	keys := make([]string, 0, len(base))
-	for key := range base {
-		keys = append(keys, string(key))
+	if err := out.resolveTokens(base, c); err != nil {
+		return Resolved{}, err
 	}
-	sort.Strings(keys)
-	for _, rawKey := range keys {
-		key := TokenID(rawKey)
-		v, err := resolve(key, base, map[TokenID]bool{})
-		if err != nil {
-			return Resolved{}, err
-		}
-		if v.Kind == KindColor {
-			if s, ok := v.Value.(string); ok {
-				v.Value = Quantize(s, c.Color)
-			}
-		}
-		out.tokens[key] = v
+	if err := out.resolveGlyphs(t, c); err != nil {
+		return Resolved{}, err
 	}
-
-	for groupName, glyphs := range t.Glyphs {
-		for role, glyph := range glyphs {
-			key := groupName + "." + role
-			switch c.Unicode {
-			case capability.UnicodeNone, capability.UnicodeASCII:
-				if glyph.ASCII == "" {
-					return Resolved{}, fmt.Errorf("glyph %s requires ascii fallback", key)
-				}
-				out.glyphs[key] = Glyph{ASCII: glyph.ASCII, Unicode: glyph.ASCII, Name: glyph.Name, Width: resolvedGlyphWidth(glyph)}
-			default:
-				if glyph.Unicode != "" {
-					glyph.Width = resolvedGlyphWidth(glyph)
-					out.glyphs[key] = glyph
-				} else {
-					out.glyphs[key] = Glyph{ASCII: glyph.ASCII, Unicode: glyph.ASCII, Name: glyph.Name, Width: resolvedGlyphWidth(glyph)}
-				}
-			}
-		}
-	}
-
-	for name, asset := range t.Assets {
-		out.assets[name] = asset
-	}
-	if c.Unicode == capability.UnicodeASCII || c.Unicode == capability.UnicodeNone {
-		for name := range out.assets {
-			if ascii, ok := out.assets[name+".ascii"]; ok {
-				out.assets[name] = ascii
-				continue
-			}
-			if strings.HasSuffix(name, ".ascii") {
-				continue
-			}
-			if !isASCIIText(out.assets[name].Text) {
-				return Resolved{}, fmt.Errorf("asset %s requires ascii fallback", name)
-			}
-		}
+	if err := out.resolveAssets(t, c); err != nil {
+		return Resolved{}, err
 	}
 	if c.ReducedMotion {
-		for key, v := range out.tokens {
-			switch {
-			case strings.HasPrefix(string(key), "motion.duration"):
-				v.Value = "0ms"
-				out.tokens[key] = v
-			case strings.HasPrefix(string(key), "motion.easing"):
-				v.Value = "none"
-				out.tokens[key] = v
-			}
-		}
+		out.reduceMotion()
 	}
 	if c.Color == capability.ColorTrueColor || c.Color == capability.ColorANSI256 || c.Color == capability.ColorANSI16 {
 		if err := out.ValidateContrast(MinimumSemanticContrast); err != nil {
@@ -260,58 +222,19 @@ func (t Theme) Validate() error {
 	if len(t.Densities) == 0 {
 		return fmt.Errorf("theme requires at least one density token set")
 	}
-	for mode, set := range t.Modes {
-		if !validMode(mode) {
-			return fmt.Errorf("unsupported mode: %s", mode)
-		}
-		if err := validateTokenSet("mode "+string(mode), set); err != nil {
-			return err
-		}
-	}
-	for density, set := range t.Densities {
-		if !validDensity(density) {
-			return fmt.Errorf("unsupported density: %s", density)
-		}
-		if err := validateTokenSet("density "+string(density), set); err != nil {
-			return err
-		}
+	if err := t.validateSets(); err != nil {
+		return err
 	}
 	for _, assetID := range requiredAssets {
 		if _, ok := t.Assets[assetID]; !ok {
 			return fmt.Errorf("missing required asset: %s", assetID)
 		}
 	}
-	for _, role := range requiredRoles {
-		if _, err := resolve(role, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(preferredModeSet(t))), cloneTokenSet(preferredDensitySet(t))), map[TokenID]bool{}); err != nil {
-			return fmt.Errorf("required role %s: %w", role, err)
-		}
+	if err := t.validateTokenReferences(); err != nil {
+		return err
 	}
-	for mode, set := range t.Modes {
-		for key := range set {
-			if _, err := resolve(key, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(set)), cloneTokenSet(preferredDensitySet(t))), map[TokenID]bool{}); err != nil {
-				return fmt.Errorf("mode %s token %s: %w", mode, key, err)
-			}
-		}
-	}
-	for density, set := range t.Densities {
-		for key := range set {
-			if _, err := resolve(key, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(preferredModeSet(t))), cloneTokenSet(set)), map[TokenID]bool{}); err != nil {
-				return fmt.Errorf("density %s token %s: %w", density, key, err)
-			}
-		}
-	}
-	for group, glyphs := range t.Glyphs {
-		for name, glyph := range glyphs {
-			key := group + "." + name
-			if err := validateGlyph(key, glyph); err != nil {
-				return err
-			}
-		}
-	}
-	for name, asset := range t.Assets {
-		if err := validateAsset(name, asset, t.Assets); err != nil {
-			return err
-		}
+	if err := t.validateGlyphsAndAssets(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -466,7 +389,7 @@ func FromJSON(data []byte) (Theme, error) {
 		return Theme{}, err
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
+	if dec.Decode(&trailing) != io.EOF {
 		return Theme{}, fmt.Errorf("theme JSON must contain exactly one object")
 	}
 	theme := Theme{
@@ -492,9 +415,9 @@ func FromDTCG(data []byte) (Theme, error) {
 		Modes:     map[Mode]TokenSet{ModeAuto: {}},
 		Densities: map[Density]TokenSet{DensityComfortable: {}},
 		Assets: map[string]AssetRef{
-			"brand.mark":            {ID: "brand.mark", Text: "DTCG"},
-			"brand.mark.ascii":      {ID: "brand.mark.ascii", Text: "DTCG"},
-			"brand.banner.terminal": {ID: "brand.banner.terminal", Text: "DTCG"},
+			brandMark:           {ID: brandMark, Text: "DTCG"},
+			brandMarkASCII:      {ID: brandMarkASCII, Text: "DTCG"},
+			brandBannerTerminal: {ID: brandBannerTerminal, Text: "DTCG"},
 		},
 	}
 
@@ -614,33 +537,8 @@ func validateValue(key TokenID, value Value) error {
 	if !validKind(value.Kind) {
 		return fmt.Errorf("unsupported kind %q", value.Kind)
 	}
-	switch value.Kind {
-	case KindString, KindDuration:
-		s, ok := value.Literal.(string)
-		if !ok {
-			return fmt.Errorf("literal must be a string")
-		}
-		if containsControl(s) {
-			return fmt.Errorf("literal contains control bytes")
-		}
-	case KindColor:
-		s, ok := value.Literal.(string)
-		if !ok {
-			return fmt.Errorf("literal must be a string")
-		}
-		if err := validateColorLiteral(s); err != nil {
-			return err
-		}
-	case KindNumber:
-		switch value.Literal.(type) {
-		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		default:
-			return fmt.Errorf("literal must be numeric")
-		}
-	case KindBool:
-		if _, ok := value.Literal.(bool); !ok {
-			return fmt.Errorf("literal must be boolean")
-		}
+	if err := validateLiteral(value); err != nil {
+		return err
 	}
 	if strings.TrimSpace(string(key)) == "" {
 		return fmt.Errorf("token id is required")
@@ -662,15 +560,15 @@ func validateColorLiteral(s string) error {
 	if color == "none" {
 		return nil
 	}
-	if strings.HasPrefix(color, "ansi256:") {
-		n, err := strconv.Atoi(strings.TrimPrefix(color, "ansi256:"))
+	if strings.HasPrefix(color, ansi256Prefix) {
+		n, err := strconv.Atoi(strings.TrimPrefix(color, ansi256Prefix))
 		if err != nil || n < 0 || n > 255 {
 			return fmt.Errorf("ansi256 literal out of range")
 		}
 		return nil
 	}
-	if strings.HasPrefix(color, "ansi16:") {
-		n, err := strconv.Atoi(strings.TrimPrefix(color, "ansi16:"))
+	if strings.HasPrefix(color, ansi16Prefix) {
+		n, err := strconv.Atoi(strings.TrimPrefix(color, ansi16Prefix))
 		if err != nil {
 			return fmt.Errorf("ansi16 literal is invalid")
 		}
@@ -715,7 +613,7 @@ func validateAsset(name string, asset AssetRef, assets map[string]AssetRef) erro
 	if !utf8.ValidString(asset.Text) || containsControl(asset.Text) {
 		return fmt.Errorf("asset %s contains invalid text", name)
 	}
-	if strings.HasSuffix(name, ".ascii") {
+	if strings.HasSuffix(name, asciiSuffix) {
 		if !isASCIIText(asset.Text) {
 			return fmt.Errorf("asset %s must be ASCII-safe", name)
 		}
@@ -724,7 +622,7 @@ func validateAsset(name string, asset AssetRef, assets map[string]AssetRef) erro
 	if isASCIIText(asset.Text) {
 		return nil
 	}
-	if _, ok := assets[name+".ascii"]; !ok {
+	if _, ok := assets[name+asciiSuffix]; !ok {
 		return fmt.Errorf("asset %s requires ascii fallback", name)
 	}
 	return nil
@@ -825,8 +723,8 @@ func terminalRGB(value string) (uint8, uint8, uint8, bool) {
 		return r, g, b, true
 	}
 	value = strings.ToLower(strings.TrimSpace(value))
-	if strings.HasPrefix(value, "ansi16:") {
-		code, err := strconv.Atoi(strings.TrimPrefix(value, "ansi16:"))
+	if strings.HasPrefix(value, ansi16Prefix) {
+		code, err := strconv.Atoi(strings.TrimPrefix(value, ansi16Prefix))
 		if err != nil {
 			return 0, 0, 0, false
 		}
@@ -837,8 +735,8 @@ func terminalRGB(value string) (uint8, uint8, uint8, bool) {
 		}
 		return 0, 0, 0, false
 	}
-	if strings.HasPrefix(value, "ansi256:") {
-		index, err := strconv.Atoi(strings.TrimPrefix(value, "ansi256:"))
+	if strings.HasPrefix(value, ansi256Prefix) {
+		index, err := strconv.Atoi(strings.TrimPrefix(value, ansi256Prefix))
 		if err != nil || index < 0 || index > 255 {
 			return 0, 0, 0, false
 		}
@@ -1134,6 +1032,186 @@ func walkDTCG(prefix string, current map[string]any, out TokenSet) error {
 		}
 		if err := walkDTCG(path, node, out); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (out *Resolved) resolveTokens(base TokenSet, c capability.Manifest) error {
+	keys := make([]string, 0, len(base))
+	for key := range base {
+		keys = append(keys, string(key))
+	}
+	sort.Strings(keys)
+	for _, rawKey := range keys {
+		key := TokenID(rawKey)
+		v, err := resolve(key, base, map[TokenID]bool{})
+		if err != nil {
+			return err
+		}
+		if v.Kind == KindColor {
+			if s, ok := v.Value.(string); ok {
+				v.Value = Quantize(s, c.Color)
+			}
+		}
+		out.tokens[key] = v
+	}
+
+	return nil
+}
+
+func (out *Resolved) resolveGlyphs(t Theme, c capability.Manifest) error {
+	for groupName, glyphs := range t.Glyphs {
+		for role, glyph := range glyphs {
+			key := groupName + "." + role
+			if err := out.resolveGlyph(key, glyph, c.Unicode); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func (out *Resolved) resolveAssets(t Theme, c capability.Manifest) error {
+	for name, asset := range t.Assets {
+		out.assets[name] = asset
+	}
+	if c.Unicode == capability.UnicodeASCII || c.Unicode == capability.UnicodeNone {
+		for name := range out.assets {
+			if ascii, ok := out.assets[name+asciiSuffix]; ok {
+				out.assets[name] = ascii
+				continue
+			}
+			if strings.HasSuffix(name, asciiSuffix) {
+				continue
+			}
+			if !isASCIIText(out.assets[name].Text) {
+				return fmt.Errorf("asset %s requires ascii fallback", name)
+			}
+		}
+	}
+	return nil
+}
+
+func (out *Resolved) resolveGlyph(key string, glyph Glyph, unicode capability.UnicodeLevel) error {
+	switch unicode {
+	case capability.UnicodeNone, capability.UnicodeASCII:
+		if glyph.ASCII == "" {
+			return fmt.Errorf("glyph %s requires ascii fallback", key)
+		}
+		out.glyphs[key] = Glyph{ASCII: glyph.ASCII, Unicode: glyph.ASCII, Name: glyph.Name, Width: resolvedGlyphWidth(glyph)}
+	default:
+		if glyph.Unicode != "" {
+			glyph.Width = resolvedGlyphWidth(glyph)
+			out.glyphs[key] = glyph
+		} else {
+			out.glyphs[key] = Glyph{ASCII: glyph.ASCII, Unicode: glyph.ASCII, Name: glyph.Name, Width: resolvedGlyphWidth(glyph)}
+		}
+	}
+	return nil
+}
+
+func (out *Resolved) reduceMotion() {
+	for key, v := range out.tokens {
+		switch {
+		case strings.HasPrefix(string(key), "motion.duration"):
+			v.Value = "0ms"
+			out.tokens[key] = v
+		case strings.HasPrefix(string(key), "motion.easing"):
+			v.Value = "none"
+			out.tokens[key] = v
+		}
+	}
+}
+
+func (t Theme) validateSets() error {
+	for mode, set := range t.Modes {
+		if !validMode(mode) {
+			return fmt.Errorf("unsupported mode: %s", mode)
+		}
+		if err := validateTokenSet("mode "+string(mode), set); err != nil {
+			return err
+		}
+	}
+	for density, set := range t.Densities {
+		if !validDensity(density) {
+			return fmt.Errorf("unsupported density: %s", density)
+		}
+		if err := validateTokenSet("density "+string(density), set); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t Theme) validateTokenReferences() error {
+	for _, role := range requiredRoles {
+		if _, err := resolve(role, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(preferredModeSet(t))), cloneTokenSet(preferredDensitySet(t))), map[TokenID]bool{}); err != nil {
+			return fmt.Errorf("required role %s: %w", role, err)
+		}
+	}
+	for mode, set := range t.Modes {
+		for key := range set {
+			if _, err := resolve(key, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(set)), cloneTokenSet(preferredDensitySet(t))), map[TokenID]bool{}); err != nil {
+				return fmt.Errorf("mode %s token %s: %w", mode, key, err)
+			}
+		}
+	}
+	for density, set := range t.Densities {
+		for key := range set {
+			if _, err := resolve(key, merge(merge(cloneTokenSet(t.Modes[ModeAuto]), cloneTokenSet(preferredModeSet(t))), cloneTokenSet(set)), map[TokenID]bool{}); err != nil {
+				return fmt.Errorf("density %s token %s: %w", density, key, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (t Theme) validateGlyphsAndAssets() error {
+	for group, glyphs := range t.Glyphs {
+		for name, glyph := range glyphs {
+			key := group + "." + name
+			if err := validateGlyph(key, glyph); err != nil {
+				return err
+			}
+		}
+	}
+	for name, asset := range t.Assets {
+		if err := validateAsset(name, asset, t.Assets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateLiteral(value Value) error {
+	switch value.Kind {
+	case KindString, KindDuration:
+		s, ok := value.Literal.(string)
+		if !ok {
+			return fmt.Errorf("literal must be a string")
+		}
+		if containsControl(s) {
+			return fmt.Errorf("literal contains control bytes")
+		}
+	case KindColor:
+		s, ok := value.Literal.(string)
+		if !ok {
+			return fmt.Errorf("literal must be a string")
+		}
+		if err := validateColorLiteral(s); err != nil {
+			return err
+		}
+	case KindNumber:
+		switch value.Literal.(type) {
+		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		default:
+			return fmt.Errorf("literal must be numeric")
+		}
+	case KindBool:
+		if _, ok := value.Literal.(bool); !ok {
+			return fmt.Errorf("literal must be boolean")
 		}
 	}
 	return nil

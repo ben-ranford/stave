@@ -12,6 +12,8 @@ import (
 	"github.com/ben-ranford/stave/internal/canonical"
 )
 
+const effectExecutionFailed = "effect execution failed"
+
 const (
 	SchemaVersion = "stave.effect/v1"
 	IDAlgorithm   = "stave-effect-id-v1"
@@ -109,8 +111,8 @@ type Executor struct {
 	nextBatchID    uint64
 	active         map[uint64]context.CancelFunc
 	batchSlots     chan struct{}
-	ctx            context.Context
-	cancel         context.CancelFunc
+	nextCallID     uint64
+	activeCalls    map[uint64]context.CancelFunc
 	onSinkError    func(error)
 }
 
@@ -133,7 +135,6 @@ func NewExecutor(opts Options) *Executor {
 	if opts.MaxActiveBatches <= 0 {
 		opts.MaxActiveBatches = 1
 	}
-	executorCtx, executorCancel := context.WithCancel(context.Background())
 	ports := map[string]Port{}
 	for kind, port := range opts.Ports {
 		ports[kind] = port
@@ -147,8 +148,7 @@ func NewExecutor(opts Options) *Executor {
 		maxOutputBytes: opts.MaxOutputBytes,
 		active:         map[uint64]context.CancelFunc{},
 		batchSlots:     make(chan struct{}, opts.MaxActiveBatches),
-		ctx:            executorCtx,
-		cancel:         executorCancel,
+		activeCalls:    make(map[uint64]context.CancelFunc),
 		onSinkError:    opts.OnSinkError,
 	}
 }
@@ -243,7 +243,7 @@ func sanitizeErrorText(value string) string {
 		}
 	}
 	if len(runes) == 0 {
-		return "effect execution failed"
+		return effectExecutionFailed
 	}
 	return string(runes)
 }
@@ -255,7 +255,9 @@ func (e *Executor) Close() {
 		return
 	}
 	e.closed = true
-	e.cancel()
+	for _, cancel := range e.activeCalls {
+		cancel()
+	}
 	active := make([]context.CancelFunc, 0, len(e.active))
 	for _, cancel := range e.active {
 		active = append(active, cancel)
@@ -332,36 +334,11 @@ func (e *Executor) runBatch(batchID uint64, batchCtx context.Context, calls []Ca
 		close(results)
 	}()
 
-	switch e.delivery {
-	case CompletionOrder:
-		var completionIndex uint32
-		for outcome := range results {
-			outcome.CompletionIndex = completionIndex
-			completionIndex++
-			if err := sink(outcome.Event()); err != nil {
-				e.reportSinkError(err)
-				return
-			}
-		}
-	default:
-		pending := map[uint32]Outcome{}
-		next := uint32(0)
-		for outcome := range results {
-			pending[outcome.Ordinal] = outcome
-			for {
-				ready, ok := pending[next]
-				if !ok {
-					break
-				}
-				delete(pending, next)
-				if err := sink(ready.Event()); err != nil {
-					e.reportSinkError(err)
-					return
-				}
-				next++
-			}
-		}
+	if e.delivery == CompletionOrder {
+		e.deliverCompletionOrder(results, sink)
+		return
 	}
+	e.deliverDeclarationOrder(results, sink)
 }
 
 func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
@@ -374,7 +351,9 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 		Sensitive: call.Spec.Sensitive,
 		Status:    StatusCompleted,
 	}
-	ctx, cancel := context.WithCancel(e.ctx)
+	ctx, cancel, callID := e.startCall()
+	defer cancel()
+	defer e.removeCall(callID)
 	stopParent := func() bool { return false }
 	if call.Spec.Cancellable {
 		stopParent = context.AfterFunc(parent, cancel)
@@ -382,17 +361,15 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 	defer stopParent()
 	if call.Spec.Timeout > 0 {
 		deadlineCtx, deadlineCancel := context.WithTimeout(ctx, call.Spec.Timeout)
-		oldCancel := cancel
+		defer deadlineCancel()
 		ctx = deadlineCtx
-		cancel = func() { deadlineCancel(); oldCancel() }
 	}
-	defer cancel()
 
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if recover() != nil {
 			out.Status = StatusFailed
 			out.Value = nil
-			out.Error = "effect execution failed"
+			out.Error = effectExecutionFailed
 		}
 	}()
 
@@ -418,7 +395,7 @@ func (e *Executor) runCall(parent context.Context, call Call) (out Outcome) {
 	}
 	out.Value = nil
 	if call.Spec.Sensitive {
-		out.Error = "effect execution failed"
+		out.Error = effectExecutionFailed
 	} else {
 		out.Error = err.Error()
 	}
@@ -463,4 +440,58 @@ func cloneAny(value any) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (e *Executor) deliverCompletionOrder(results <-chan Outcome, sink Sink) {
+	var completionIndex uint32
+	for outcome := range results {
+		outcome.CompletionIndex = completionIndex
+		completionIndex++
+		if err := sink(outcome.Event()); err != nil {
+			e.reportSinkError(err)
+			return
+		}
+	}
+}
+
+func (e *Executor) deliverDeclarationOrder(results <-chan Outcome, sink Sink) {
+	pending := map[uint32]Outcome{}
+	next := uint32(0)
+	for outcome := range results {
+		pending[outcome.Ordinal] = outcome
+		for {
+			ready, ok := pending[next]
+			if !ok {
+				break
+			}
+			delete(pending, next)
+			if err := sink(ready.Event()); err != nil {
+				e.reportSinkError(err)
+				return
+			}
+			next++
+		}
+	}
+}
+
+// startCall owns an independent cancellation lifetime, so a non-cancellable
+// effect never inherits its submitting caller’s deadline or values.
+func (e *Executor) startCall() (context.Context, context.CancelFunc, uint64) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e.mu.Lock()
+	callID := e.nextCallID
+	e.nextCallID++
+	if e.closed {
+		cancel()
+	} else {
+		e.activeCalls[callID] = cancel
+	}
+	e.mu.Unlock()
+	return ctx, cancel, callID
+}
+
+func (e *Executor) removeCall(callID uint64) {
+	e.mu.Lock()
+	delete(e.activeCalls, callID)
+	e.mu.Unlock()
 }

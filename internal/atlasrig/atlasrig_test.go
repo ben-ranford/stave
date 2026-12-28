@@ -94,31 +94,7 @@ func TestProofMatrixIsCompleteDeterministicAndProfileHonest(t *testing.T) {
 			t.Fatalf("%s action/keymap parity differs", key)
 		}
 	}
-	for _, profile := range []string{"truecolor", "ansi256", "ansi16", "monochrome"} {
-		if !seen["ready/"+profile].ContainsANSI {
-			t.Fatalf("profile %s did not emit terminal styling", profile)
-		}
-	}
-	for _, profile := range []string{"machine-json", "ascii-narrow", "non-tty", "accessible"} {
-		if seen["ready/"+profile].ContainsANSI {
-			t.Fatalf("profile %s emitted terminal control sequences", profile)
-		}
-	}
-	if got := seen["ready/machine-json"].OutputMode; got != capability.OutputMachineJSON {
-		t.Fatalf("machine profile output mode=%s", got)
-	}
-	if !seen["ready/accessible"].ScreenReader || !seen["ready/accessible"].ReducedMotion {
-		t.Fatal("accessible profile omitted screen-reader/reduced-motion semantics")
-	}
-	if !seen["ready/reduced-motion"].ReducedMotion {
-		t.Fatal("reduced-motion profile lost its capability")
-	}
-	if !seen["ready/ascii-narrow"].PlainASCII || seen["ready/ascii-narrow"].Viewport.Width != 28 {
-		t.Fatal("narrow ASCII profile is not honest")
-	}
-	if seen["ready/truecolor"].TerminalHash == seen["ready/ansi256"].TerminalHash || seen["ready/ansi256"].TerminalHash == seen["ready/ansi16"].TerminalHash {
-		t.Fatal("colour ladder collapsed distinct terminal encodings")
-	}
+	assertHonestProfiles(t, seen)
 }
 
 func TestEveryScenarioHasDistinctValidSemanticsAndConforms(t *testing.T) {
@@ -259,20 +235,7 @@ func TestProgramOwnsStateAndTranscriptReplays(t *testing.T) {
 func TestTypedActionsValidateAndConfirmationIsSingleUse(t *testing.T) {
 	rig := mustRig(t)
 	registry := rig.ActionRegistry()
-	for _, mapping := range rig.Keymap().Bindings() {
-		result := registry.Invoke(context.Background(), action.Call{
-			ActionID: mapping.Route.ActionID, SessionID: "atlas-keymap", Arguments: mapping.Route.Arguments,
-		})
-		if mapping.Route.ActionID == RetireAction {
-			if result.Error == nil || result.Error.Code != action.ConfirmationRequired {
-				t.Fatalf("keymap retire route=%+v", result)
-			}
-			continue
-		}
-		if result.Status != action.ResultOK {
-			t.Fatalf("keymap route %s=%+v", mapping.Route.ActionID, result)
-		}
-	}
+	assertKeymapRoutes(t, rig)
 	inspect := registry.Invoke(context.Background(), action.Call{
 		ActionID: InspectAction, SessionID: "atlas-actions", Arguments: json.RawMessage(`{"routeId":"north-gate"}`),
 	})
@@ -343,4 +306,52 @@ func mustSession(t *testing.T, rig *Rig, scenario, profile, sessionID string) *s
 	}
 	t.Cleanup(func() { prepared.Session.Close() })
 	return prepared
+}
+
+func assertHonestProfiles(t *testing.T, seen map[string]Artifact) {
+	t.Helper()
+	for _, profile := range []string{"truecolor", "ansi256", "ansi16", "monochrome"} {
+		if !seen["ready/"+profile].ContainsANSI {
+			t.Fatalf("profile %s did not emit terminal styling", profile)
+		}
+	}
+	for _, profile := range []string{"machine-json", "ascii-narrow", "non-tty", "accessible"} {
+		if seen["ready/"+profile].ContainsANSI {
+			t.Fatalf("profile %s emitted terminal control sequences", profile)
+		}
+	}
+	if got := seen["ready/machine-json"].OutputMode; got != capability.OutputMachineJSON {
+		t.Fatalf("machine profile output mode=%s", got)
+	}
+	if !seen["ready/accessible"].ScreenReader || !seen["ready/accessible"].ReducedMotion {
+		t.Fatal("accessible profile omitted screen-reader/reduced-motion semantics")
+	}
+	if !seen["ready/reduced-motion"].ReducedMotion {
+		t.Fatal("reduced-motion profile lost its capability")
+	}
+	if !seen["ready/ascii-narrow"].PlainASCII || seen["ready/ascii-narrow"].Viewport.Width != 28 {
+		t.Fatal("narrow ASCII profile is not honest")
+	}
+	if seen["ready/truecolor"].TerminalHash == seen["ready/ansi256"].TerminalHash || seen["ready/ansi256"].TerminalHash == seen["ready/ansi16"].TerminalHash {
+		t.Fatal("colour ladder collapsed distinct terminal encodings")
+	}
+}
+
+func assertKeymapRoutes(t *testing.T, rig *Rig) {
+	t.Helper()
+	registry := rig.ActionRegistry()
+	for _, mapping := range rig.Keymap().Bindings() {
+		result := registry.Invoke(context.Background(), action.Call{
+			ActionID: mapping.Route.ActionID, SessionID: "atlas-keymap", Arguments: mapping.Route.Arguments,
+		})
+		if mapping.Route.ActionID == RetireAction {
+			if result.Error == nil || result.Error.Code != action.ConfirmationRequired {
+				t.Fatalf("keymap retire route=%+v", result)
+			}
+			continue
+		}
+		if result.Status != action.ResultOK {
+			t.Fatalf("keymap route %s=%+v", mapping.Route.ActionID, result)
+		}
+	}
 }

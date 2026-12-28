@@ -55,22 +55,27 @@ func TestPublishedSnapshotModesRoundTrip(t *testing.T) {
 					}
 					return envelope, nil
 				}})
-				requests := fmt.Sprintf("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"stave.initialize\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"stave.initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"stave.snapshot\",\"params\":{\"mode\":%q,\"sinceRevision\":1}}\n", mode)
-				var output bytes.Buffer
-				if err := s.Serve(context.Background(), input(requests), &output); err != nil {
-					t.Fatal(err)
-				}
-				decoder := json.NewDecoder(&output)
-				for i := 0; i < 3; i++ {
-					var response protocol.Response
-					if err := decoder.Decode(&response); err != nil {
-						t.Fatal(err)
-					}
-					if response.Error != nil {
-						t.Fatalf("published mode %q rejected: %+v", mode, response.Error)
-					}
-				}
+				assertSnapshotModeAccepted(t, s, mode)
 			})
+		}
+	}
+}
+
+func assertSnapshotModeAccepted(t *testing.T, s *Server, mode string) {
+	t.Helper()
+	requests := fmt.Sprintf("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"stave.initialize\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"stave.initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"stave.snapshot\",\"params\":{\"mode\":%q,\"sinceRevision\":1}}\n", mode)
+	var output bytes.Buffer
+	if err := s.Serve(context.Background(), input(requests), &output); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&output)
+	for i := 0; i < 3; i++ {
+		var response protocol.Response
+		if err := decoder.Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Error != nil {
+			t.Fatalf("published mode %q rejected: %+v", mode, response.Error)
 		}
 	}
 }

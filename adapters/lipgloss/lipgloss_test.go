@@ -64,24 +64,24 @@ func TestRenderSurfaceTracksSemanticRunsNotBytes(t *testing.T) {
 	title := surface.ResolvedStyle{Foreground: "#f5f5f5", Background: "#202530", Bold: true}
 	alert := surface.ResolvedStyle{Foreground: "#fbfbfd", Background: "#1d2533", Bold: true}
 	var err error
-	s, err = s.WithText(0, 0, "A", title, "", semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), 1, layout.Rect{Width: 4, Height: 2})
+	s, err = s.WithText(0, 0, "A", surface.TextOptions{Style: title, Link: "", NodeID: semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), Generation: 1, Clip: layout.Rect{Width: 4, Height: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err = s.WithText(1, 0, "B", title, "", semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), 1, layout.Rect{Width: 4, Height: 2})
+	s, err = s.WithText(1, 0, "B", surface.TextOptions{Style: title, Link: "", NodeID: semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), Generation: 1, Clip: layout.Rect{Width: 4, Height: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Put(2, 0, surface.Cell{Width: 1, Style: 1})
-	s, err = s.WithText(3, 0, "!", alert, "", semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), 1, layout.Rect{Width: 4, Height: 2})
+	s, err = s.WithText(3, 0, "!", surface.TextOptions{Style: alert, Link: "", NodeID: semantic.NodeID("n1_aaaaaaaaaaaaaaaaaaaaaaaaaa"), Generation: 1, Clip: layout.Rect{Width: 4, Height: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err = s.WithText(0, 1, "x", surface.ResolvedStyle{}, "", semantic.NodeID("n1_bbbbbbbbbbbbbbbbbbbbbbbbbb"), 1, layout.Rect{Width: 4, Height: 2})
+	s, err = s.WithText(0, 1, "x", surface.TextOptions{Style: surface.ResolvedStyle{}, Link: "", NodeID: semantic.NodeID("n1_bbbbbbbbbbbbbbbbbbbbbbbbbb"), Generation: 1, Clip: layout.Rect{Width: 4, Height: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err = s.WithText(1, 1, "y", alert, "", semantic.NodeID("n1_bbbbbbbbbbbbbbbbbbbbbbbbbb"), 1, layout.Rect{Width: 4, Height: 2})
+	s, err = s.WithText(1, 1, "y", surface.TextOptions{Style: alert, Link: "", NodeID: semantic.NodeID("n1_bbbbbbbbbbbbbbbbbbbbbbbbbb"), Generation: 1, Clip: layout.Rect{Width: 4, Height: 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func styledSurface(t *testing.T, text string, style surface.ResolvedStyle) surfa
 	t.Helper()
 	s := surface.New(1, 1)
 	var err error
-	s, err = s.WithText(0, 0, text, style, "", semantic.NodeID("n1_cccccccccccccccccccccccccc"), 1, layout.Rect{Width: 1, Height: 1})
+	s, err = s.WithText(0, 0, text, surface.TextOptions{Style: style, Link: "", NodeID: semantic.NodeID("n1_cccccccccccccccccccccccccc"), Generation: 1, Clip: layout.Rect{Width: 1, Height: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -101,7 +101,7 @@ async function getCurrentPull(github, owner, repo, number) {
 
 function workflowRunID(outputText) {
   if (typeof outputText !== 'string') return null;
-  const match = outputText.match(/^stave-pr-metadata-run\/v1:([1-9]\d*)$/);
+  const match = /^stave-pr-metadata-run\/v1:([1-9]\d*)$/.exec(outputText);
   if (!match) return null;
   const runID = Number(match[1]);
   return Number.isSafeInteger(runID) && runID > 0 ? runID : null;
@@ -415,6 +415,12 @@ async function reconcileEventPull({
   );
 }
 
+// Queue mutations are intentionally serial: stop immediately after a failed
+// request and avoid advancing later pulls ahead of an earlier status update.
+function inOrder(items, operation) {
+  return items.reduce((pending, item) => pending.then(() => operation(item)), Promise.resolve());
+}
+
 async function reconcileManagedOpenPulls({
   github,
   owner,
@@ -424,12 +430,12 @@ async function reconcileManagedOpenPulls({
   pulls,
   queueAppSlug,
 }) {
-  for (const pull of pulls) {
+  await inOrder(pulls, async (pull) => {
     if (hasLabel(pull, queueLabel) && pull.base?.ref === defaultBranch) {
-      continue;
+      return;
     }
     if (!(await disableManagedAutoMerge(github, owner, repo, pull.number, queueAppSlug))) {
-      continue;
+      return;
     }
     const status = hasLabel(pull, queueLabel)
       ? `Queue paused: the base changed to \`${pull.base?.ref || 'unknown'}\`. Automatic merge is disabled because \`${queueLabel}\` pull requests must target \`${defaultBranch}\`.`
@@ -441,7 +447,7 @@ async function reconcileManagedOpenPulls({
       pull.number,
       `## Queue status\n\n${status}`,
     );
-  }
+  });
 }
 
 async function rebaseQueuedPull({
@@ -550,11 +556,12 @@ async function mergeQueuedPull({
     const rebaseSummary = update.rebased
       ? `Rebased \`${shortSHA(candidate.head.sha)}\` to \`${shortSHA(update.headSHA)}\` on current \`${defaultBranch}\`.`
       : `Head \`${shortSHA(update.headSHA)}\` already contains current \`${defaultBranch}\`.`;
-    const mergeSummary = result === 'merged'
-      ? 'All repository requirements were satisfied, so GitHub squash-merged it.'
-      : result === 'auto-merge-disabled'
-        ? 'An existing automatic merge request was disabled; the queue will retry after repository requirements are clean.'
-        : 'Automatic merge remains disabled while GitHub repository requirements are pending.';
+    let mergeSummary = 'Automatic merge remains disabled while GitHub repository requirements are pending.';
+    if (result === 'merged') {
+      mergeSummary = 'All repository requirements were satisfied, so GitHub squash-merged it.';
+    } else if (result === 'auto-merge-disabled') {
+      mergeSummary = 'An existing automatic merge request was disabled; the queue will retry after repository requirements are clean.';
+    }
     await syncStatusComment(
       github,
       owner,
@@ -724,7 +731,7 @@ async function runController({
 
   const leader = queued[0];
   const eventQueueEntry = eventPull && queued.find((pull) => pull.number === eventPull.number);
-  for (const follower of queued.slice(1)) {
+  await inOrder(queued.slice(1), async (follower) => {
     await disableAutoMerge(github, owner, repo, follower.number);
     await syncStatusComment(
       github,
@@ -737,7 +744,7 @@ async function runController({
           eventQueueEntry?.number === follower.number && context.payload.action === 'labeled',
       },
     );
-  }
+  });
   const { data: branch } = await github.rest.repos.getBranch({
     owner,
     repo,

@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 )
 
+const secretRedactionFixture = "secret-redaction"
+
 const primitiveManifestSchemaVersion = "stave.primitive.conformance.v1"
 
 var supportedPrimitiveInvariants = map[string]struct{}{
@@ -32,7 +34,7 @@ var supportedPrimitiveInvariants = map[string]struct{}{
 	"accessible-names":      {},
 	"keyboard-agent-parity": {},
 	"colour-not-meaning":    {},
-	"secret-redaction":      {},
+	secretRedactionFixture:  {},
 }
 
 type catalogAdapter struct {
@@ -167,57 +169,7 @@ func main() {
 	}
 	invariants := append([]string(nil), manifest.Invariants...)
 	for _, name := range manifest.Fixtures {
-		tree, err := testfixture.Primitive(name, "catalog")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, name, err)
-			os.Exit(1)
-		}
-		registry := action.NewRegistry()
-		ids := map[action.ID]bool{}
-		var walk func(semantic.Node)
-		walk = func(n semantic.Node) {
-			for _, ref := range n.Actions() {
-				ids[action.ID(ref.ID)] = true
-			}
-			for _, c := range n.Children() {
-				walk(c)
-			}
-		}
-		walk(tree)
-		orderedIDs := make([]action.ID, 0, len(ids))
-		for id := range ids {
-			orderedIDs = append(orderedIDs, id)
-		}
-		sort.Slice(orderedIDs, func(i, j int) bool { return orderedIDs[i] < orderedIDs[j] })
-		mappings := make([]keymap.Mapping, 0, len(orderedIDs))
-		i := 0
-		for _, id := range orderedIDs {
-			def := action.Definition{ID: id, Version: "1", Title: string(id), InputSchema: action.Schema{ID: "in", JSON: json.RawMessage(`{}`)}, OutputSchema: action.Schema{ID: "out", JSON: json.RawMessage(`{}`)}, Safety: action.ReadOnly}
-			if e := registry.Register(def, func(context.Context, action.Call, any) (any, error) { return json.RawMessage(`{}`), nil }); e != nil {
-				fmt.Fprintln(os.Stderr, e)
-				os.Exit(1)
-			}
-			key, _ := input.ParseKey(fmt.Sprintf("ctrl+%c", 'a'+rune(i%26)))
-			mappings = append(mappings, keymap.Mapping{Binding: keymap.Binding{Sequence: []input.KeyChord{key}, Command: keymap.CommandID("catalog." + string(id))}, Route: keymap.Route{Kind: keymap.RouteAction, ActionID: id}})
-			i++
-		}
-		km, e := keymap.New("catalog", mappings)
-		if e != nil {
-			fmt.Fprintln(os.Stderr, name, e)
-			os.Exit(1)
-		}
-		adapter := catalogAdapter{tree: tree, registry: registry, km: km}
-		if err := enforceDeclaredPrimitiveInvariants(adapter, tree, invariants, modesByName); err != nil {
-			fmt.Fprintln(os.Stderr, name, err)
-			os.Exit(1)
-		}
-		report := conformance.CheckClient(adapter, []conformance.ClientFixture{{Name: name, Tree: tree, Modes: modes}})
-		if len(report.Failures) > 0 {
-			for _, f := range report.Failures {
-				fmt.Fprintln(os.Stderr, name, f)
-			}
-			os.Exit(1)
-		}
+		checkCatalogFixture(name, invariants, modes, modesByName)
 	}
 	fmt.Println("stave primitive conformance: ok")
 }
@@ -266,7 +218,7 @@ func loadPrimitiveManifest(data []byte) (primitiveManifest, error) {
 		return primitiveManifest{}, err
 	}
 	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if dec.Decode(&extra) != io.EOF {
 		return primitiveManifest{}, fmt.Errorf("trailing primitive manifest JSON")
 	}
 	if manifest.SchemaVersion != primitiveManifestSchemaVersion {
@@ -329,54 +281,8 @@ func conformanceModes(names []string) ([]conformance.Mode, map[string]conformanc
 func enforceDeclaredPrimitiveInvariants(adapter primitiveAdapter, tree semantic.Node, invariants []string, modesByName map[string]conformance.Mode) error {
 	failures := conformance.ValidateTree(tree)
 	for _, invariant := range invariants {
-		switch invariant {
-		case "stable-node-ids":
-			if hasConformanceFailureRule(failures, "unique-node-id") {
-				return fmt.Errorf("stable-node-ids invariant failed")
-			}
-		case "accessible-names":
-			if hasConformanceFailureRule(failures, "accessible-name") {
-				return fmt.Errorf("accessible-names invariant failed")
-			}
-		case "keyboard-agent-parity":
-			mode, ok := firstConformanceMode(modesByName)
-			if !ok {
-				return fmt.Errorf("keyboard-agent-parity requires at least one conformance mode")
-			}
-			report := conformance.CheckAdapter(adapter, tree, []conformance.Mode{mode})
-			for _, failure := range report.Failures {
-				if failure.Rule == "action-registry" || failure.Rule == "action-registry-authority" || failure.Rule == "keymap-action-authority" || failure.Rule == "keymap-binding-authority" {
-					return fmt.Errorf("keyboard-agent-parity invariant failed: %s", failure.Detail)
-				}
-			}
-		case "colour-not-meaning":
-			colorMode, ok := modesByName["tty-color"]
-			if !ok {
-				return fmt.Errorf("colour-not-meaning requires tty-color mode")
-			}
-			plainMode, ok := modesByName["tty-no-color"]
-			if !ok {
-				return fmt.Errorf("colour-not-meaning requires tty-no-color mode")
-			}
-			coloured, err := adapter.Render(tree, colorMode)
-			if err != nil {
-				return err
-			}
-			plain, err := adapter.Render(tree, plainMode)
-			if err != nil {
-				return err
-			}
-			colouredPlain := normalizeRenderedMeaning(stripANSI(coloured))
-			plainText := normalizeRenderedMeaning(stripANSI(plain))
-			if colouredPlain != plainText {
-				return fmt.Errorf("colour-not-meaning invariant failed: colour=%q no-colour=%q", colouredPlain, plainText)
-			}
-		case "secret-redaction":
-			if hasConformanceFailureRule(failures, "secret-redaction") {
-				return fmt.Errorf("secret-redaction invariant failed")
-			}
-		default:
-			return fmt.Errorf("unsupported primitive invariant %q", invariant)
+		if err := checkInvariant(adapter, tree, invariant, modesByName, failures); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -434,4 +340,129 @@ func normalizeRenderedMeaning(value string) string {
 		lines[index] = strings.TrimRight(lines[index], " \t")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func checkCatalogFixture(name string, invariants []string, modes []conformance.Mode, modesByName map[string]conformance.Mode) {
+	tree, err := testfixture.Primitive(name, "catalog")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, name, err)
+		os.Exit(1)
+	}
+	adapter := newCatalogAdapter(name, tree)
+	if err := enforceDeclaredPrimitiveInvariants(adapter, tree, invariants, modesByName); err != nil {
+		fmt.Fprintln(os.Stderr, name, err)
+		os.Exit(1)
+	}
+	report := conformance.CheckClient(adapter, []conformance.ClientFixture{{Name: name, Tree: tree, Modes: modes}})
+	if len(report.Failures) > 0 {
+		for _, f := range report.Failures {
+			fmt.Fprintln(os.Stderr, name, f)
+		}
+		os.Exit(1)
+	}
+}
+
+func newCatalogAdapter(name string, tree semantic.Node) catalogAdapter {
+	registry := action.NewRegistry()
+	ids := map[action.ID]bool{}
+	var walk func(semantic.Node)
+	walk = func(n semantic.Node) {
+		for _, ref := range n.Actions() {
+			ids[action.ID(ref.ID)] = true
+		}
+		for _, c := range n.Children() {
+			walk(c)
+		}
+	}
+	walk(tree)
+	orderedIDs := make([]action.ID, 0, len(ids))
+	for id := range ids {
+		orderedIDs = append(orderedIDs, id)
+	}
+	sort.Slice(orderedIDs, func(i, j int) bool { return orderedIDs[i] < orderedIDs[j] })
+	mappings := make([]keymap.Mapping, 0, len(orderedIDs))
+	i := 0
+	for _, id := range orderedIDs {
+		def := action.Definition{ID: id, Version: "1", Title: string(id), InputSchema: action.Schema{ID: "in", JSON: json.RawMessage(`{}`)}, OutputSchema: action.Schema{ID: "out", JSON: json.RawMessage(`{}`)}, Safety: action.ReadOnly}
+		if e := registry.Register(def, func(context.Context, action.Call, any) (any, error) { return json.RawMessage(`{}`), nil }); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		key, _ := input.ParseKey(fmt.Sprintf("ctrl+%c", 'a'+rune(i%26)))
+		mappings = append(mappings, keymap.Mapping{Binding: keymap.Binding{Sequence: []input.KeyChord{key}, Command: keymap.CommandID("catalog." + string(id))}, Route: keymap.Route{Kind: keymap.RouteAction, ActionID: id}})
+		i++
+	}
+	km, e := keymap.New("catalog", mappings)
+	if e != nil {
+		fmt.Fprintln(os.Stderr, name, e)
+		os.Exit(1)
+	}
+	return catalogAdapter{tree: tree, registry: registry, km: km}
+}
+
+func checkKeyboardParity(adapter primitiveAdapter, tree semantic.Node, modesByName map[string]conformance.Mode) error {
+	mode, ok := firstConformanceMode(modesByName)
+	if !ok {
+		return fmt.Errorf("keyboard-agent-parity requires at least one conformance mode")
+	}
+	report := conformance.CheckAdapter(adapter, tree, []conformance.Mode{mode})
+	for _, failure := range report.Failures {
+		if failure.Rule == "action-registry" || failure.Rule == "action-registry-authority" || failure.Rule == "keymap-action-authority" || failure.Rule == "keymap-binding-authority" {
+			return fmt.Errorf("keyboard-agent-parity invariant failed: %s", failure.Detail)
+		}
+	}
+	return nil
+}
+
+func checkColorMeaning(adapter primitiveAdapter, tree semantic.Node, modesByName map[string]conformance.Mode) error {
+	colorMode, ok := modesByName["tty-color"]
+	if !ok {
+		return fmt.Errorf("colour-not-meaning requires tty-color mode")
+	}
+	plainMode, ok := modesByName["tty-no-color"]
+	if !ok {
+		return fmt.Errorf("colour-not-meaning requires tty-no-color mode")
+	}
+	coloured, err := adapter.Render(tree, colorMode)
+	if err != nil {
+		return err
+	}
+	plain, err := adapter.Render(tree, plainMode)
+	if err != nil {
+		return err
+	}
+	colouredPlain := normalizeRenderedMeaning(stripANSI(coloured))
+	plainText := normalizeRenderedMeaning(stripANSI(plain))
+	if colouredPlain != plainText {
+		return fmt.Errorf("colour-not-meaning invariant failed: colour=%q no-colour=%q", colouredPlain, plainText)
+	}
+	return nil
+}
+
+func checkInvariant(adapter primitiveAdapter, tree semantic.Node, invariant string, modesByName map[string]conformance.Mode, failures []conformance.Failure) error {
+	switch invariant {
+	case "stable-node-ids":
+		if hasConformanceFailureRule(failures, "unique-node-id") {
+			return fmt.Errorf("stable-node-ids invariant failed")
+		}
+	case "accessible-names":
+		if hasConformanceFailureRule(failures, "accessible-name") {
+			return fmt.Errorf("accessible-names invariant failed")
+		}
+	case "keyboard-agent-parity":
+		if err := checkKeyboardParity(adapter, tree, modesByName); err != nil {
+			return err
+		}
+	case "colour-not-meaning":
+		if err := checkColorMeaning(adapter, tree, modesByName); err != nil {
+			return err
+		}
+	case secretRedactionFixture:
+		if hasConformanceFailureRule(failures, secretRedactionFixture) {
+			return fmt.Errorf("secret-redaction invariant failed")
+		}
+	default:
+		return fmt.Errorf("unsupported primitive invariant %q", invariant)
+	}
+	return nil
 }

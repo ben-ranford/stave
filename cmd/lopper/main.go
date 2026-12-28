@@ -48,10 +48,10 @@ func terminalFixture(output string) string {
 func lopperProgram() stave.Program[report] {
 	return stave.Program[report]{
 		Initial: report{Dependencies: 7, Warnings: 2},
-		Reduce: func(_ stave.ReduceContext, current report, _ event.Event) (report, []effect.Request, error) {
+		Reduce: func(_ context.Context, _ stave.ReduceContext, current report, _ event.Event) (report, []effect.Request, error) {
 			return current, nil, nil
 		},
-		View: func(ctx stave.ViewContext, model report) (semantic.Tree, error) {
+		View: func(_ context.Context, ctx stave.ViewContext, model report) (semantic.Tree, error) {
 			title, err := primitive.Heading(primitive.Options{Namespace: "lopper", View: "summary", Entity: "title", Name: "Lopper"}, "Dependency summary")
 			if err != nil {
 				return semantic.Tree{}, err

@@ -191,7 +191,7 @@ jq -e '.module.path == "github.com/ben-ranford/stave" and .module.sum == "h1:pub
 : >"${workdir}/bin/fail-first-go-download"
 
 printf '1\n' >"${workdir}/bin/assert-anonymous-curl"
-PATH="${workdir}/bin:${PATH}" HTTPS_PROXY='http://operator:secret@proxy.invalid' ALL_PROXY='http://operator:secret@proxy.invalid' CURL_HOME=/private/curl-home "${script}" v1.0.0-rc.2 >"${workdir}/anonymous-curl.json"
+PATH="${workdir}/bin:${PATH}" HTTPS_PROXY='https://operator:secret@proxy.invalid' ALL_PROXY='https://operator:secret@proxy.invalid' CURL_HOME=/private/curl-home "${script}" v1.0.0-rc.2 >"${workdir}/anonymous-curl.json"
 : >"${workdir}/bin/assert-anonymous-curl"
 
 printf 'text: unexpected module\n' >"${workdir}/bin/consumer-output-override"

@@ -122,11 +122,7 @@ func renderedSections(renderedHTML string) (map[string]bool, error) {
 	decoder.AutoClose = xml.HTMLAutoClose
 	decoder.Entity = xml.HTMLEntity
 
-	var sections []section
-	var current *section
-	var headingText strings.Builder
-	headingDepth := 0
-	hiddenDepth := 0
+	var parsed sectionParser
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
@@ -135,47 +131,11 @@ func renderedSections(renderedHTML string) (map[string]bool, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch token := token.(type) {
-		case xml.StartElement:
-			name := strings.ToLower(token.Name.Local)
-			if name == "h2" {
-				headingDepth++
-				if headingDepth == 1 {
-					headingText.Reset()
-					sections = append(sections, section{})
-					current = &sections[len(sections)-1]
-				}
-			}
-			if hiddenTextElement(name) {
-				hiddenDepth++
-			}
-			if current != nil && headingDepth == 0 && hiddenDepth == 0 && name == "img" && hasNonEmptyAttribute(token.Attr, "src") {
-				current.meaningful = true
-			}
-		case xml.EndElement:
-			name := strings.ToLower(token.Name.Local)
-			if hiddenTextElement(name) && hiddenDepth > 0 {
-				hiddenDepth--
-			}
-			if name == "h2" && headingDepth > 0 {
-				headingDepth--
-				if headingDepth == 0 && current != nil {
-					current.heading = strings.Join(strings.Fields(headingText.String()), " ")
-				}
-			}
-		case xml.CharData:
-			if headingDepth > 0 {
-				headingText.Write([]byte(token))
-				continue
-			}
-			if current != nil && hiddenDepth == 0 && meaningfulText(string(token)) {
-				current.meaningful = true
-			}
-		}
+		parsed.consume(token)
 	}
 
 	completed := make(map[string]bool)
-	for _, candidate := range sections {
+	for _, candidate := range parsed.sections {
 		for _, heading := range requiredHeadings {
 			if candidate.heading == heading {
 				completed[heading] = candidate.meaningful
@@ -228,4 +188,63 @@ func validatePolicy(p policy) error {
 		return errors.New(strings.Join(failures, "\n"))
 	}
 	return nil
+}
+
+type sectionParser struct {
+	sections                  []section
+	current                   *section
+	headingText               strings.Builder
+	headingDepth, hiddenDepth int
+}
+
+func (p *sectionParser) consumeStartElement(token xml.StartElement) {
+	name := strings.ToLower(token.Name.Local)
+	if name == "h2" {
+		p.headingDepth++
+		if p.headingDepth == 1 {
+			p.headingText.Reset()
+			p.sections = append(p.sections, section{})
+			p.current = &p.sections[len(p.sections)-1]
+		}
+	}
+	if hiddenTextElement(name) {
+		p.hiddenDepth++
+	}
+	if p.current != nil && p.headingDepth == 0 && p.hiddenDepth == 0 && name == "img" && hasNonEmptyAttribute(token.Attr, "src") {
+		p.current.meaningful = true
+	}
+}
+
+func (p *sectionParser) consumeEndElement(token xml.EndElement) {
+	name := strings.ToLower(token.Name.Local)
+	if hiddenTextElement(name) && p.hiddenDepth > 0 {
+		p.hiddenDepth--
+	}
+	if name == "h2" && p.headingDepth > 0 {
+		p.headingDepth--
+		if p.headingDepth == 0 && p.current != nil {
+			p.current.heading = strings.Join(strings.Fields(p.headingText.String()), " ")
+		}
+	}
+}
+
+func (p *sectionParser) consumeCharData(token xml.CharData) {
+	if p.headingDepth > 0 {
+		p.headingText.Write([]byte(token))
+		return
+	}
+	if p.current != nil && p.hiddenDepth == 0 && meaningfulText(string(token)) {
+		p.current.meaningful = true
+	}
+}
+
+func (p *sectionParser) consume(token xml.Token) {
+	switch v := token.(type) {
+	case xml.StartElement:
+		p.consumeStartElement(v)
+	case xml.EndElement:
+		p.consumeEndElement(v)
+	case xml.CharData:
+		p.consumeCharData(v)
+	}
 }

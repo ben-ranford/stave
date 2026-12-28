@@ -225,65 +225,9 @@ func (p Policy) Clusters(s string) []Cluster {
 	p = p.withDefaults()
 	out := make([]Cluster, 0, len(s))
 	for i := 0; i < len(s); {
-		start := i
-		r, n := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && n == 1 {
-			out = append(out, Cluster{Text: string(utf8.RuneError), Width: p.InvalidWidth, Invalid: true})
-			i++
-			continue
-		}
-		i += n
-		cluster := Cluster{Text: s[start:i], Width: p.RuneWidth(r), Control: isControl(r)}
-		if r == '\t' {
-			cluster.Width = 0
-			out = append(out, cluster)
-			continue
-		}
-		if r == '\n' || r == '\r' {
-			cluster.Width = 0
-			out = append(out, cluster)
-			continue
-		}
-		if isRegionalIndicator(r) && i < len(s) {
-			nr, nn := utf8.DecodeRuneInString(s[i:])
-			if isRegionalIndicator(nr) {
-				cluster.Text = s[start : i+nn]
-				cluster.Width = 2
-				i += nn
-			}
-		}
-		for i < len(s) {
-			nr, nn := utf8.DecodeRuneInString(s[i:])
-			if nr == utf8.RuneError && nn == 1 {
-				break
-			}
-			switch {
-			case isCombining(nr), isVariationSelector(nr), isEmojiModifier(nr), nr == keycapCombining:
-				cluster.Text = s[start : i+nn]
-				i += nn
-				continue
-			case nr == zwj:
-				cluster.Text = s[start : i+nn]
-				i += nn
-				if i < len(s) {
-					fr, fn := utf8.DecodeRuneInString(s[i:])
-					if fr == utf8.RuneError && fn == 1 {
-						break
-					}
-					cluster.Text = s[start : i+fn]
-					cluster.Width = max(cluster.Width, p.RuneWidth(fr))
-					i += fn
-				}
-				continue
-			default:
-				goto done
-			}
-		}
-	done:
-		if cluster.Width == 0 && !cluster.Control && !cluster.Invalid && cluster.Text != "" {
-			cluster.Width = 1
-		}
+		cluster, next := p.readCluster(s, i)
 		out = append(out, cluster)
+		i = next
 	}
 	return out
 }
@@ -362,4 +306,62 @@ func isWide(r rune) bool {
 	default:
 		return false
 	}
+}
+
+func (p Policy) readCluster(s string, i int) (Cluster, int) {
+	start := i
+	r, n := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && n == 1 {
+		return Cluster{Text: string(utf8.RuneError), Width: p.InvalidWidth, Invalid: true}, i + 1
+	}
+	i += n
+	cluster := Cluster{Text: s[start:i], Width: p.RuneWidth(r), Control: isControl(r)}
+	if r == '\t' || r == '\n' || r == '\r' {
+		cluster.Width = 0
+		return cluster, i
+	}
+	if isRegionalIndicator(r) && i < len(s) {
+		nr, nn := utf8.DecodeRuneInString(s[i:])
+		if isRegionalIndicator(nr) {
+			cluster.Text = s[start : i+nn]
+			cluster.Width = 2
+			i += nn
+		}
+	}
+	cluster, i = p.extendCluster(s, start, i, cluster)
+	if cluster.Width == 0 && !cluster.Control && !cluster.Invalid && cluster.Text != "" {
+		cluster.Width = 1
+	}
+	return cluster, i
+}
+
+func (p Policy) extendCluster(s string, start, i int, cluster Cluster) (Cluster, int) {
+	for i < len(s) {
+		nr, nn := utf8.DecodeRuneInString(s[i:])
+		if nr == utf8.RuneError && nn == 1 {
+			break
+		}
+		switch {
+		case isCombining(nr), isVariationSelector(nr), isEmojiModifier(nr), nr == keycapCombining:
+			cluster.Text = s[start : i+nn]
+			i += nn
+			continue
+		case nr == zwj:
+			cluster.Text = s[start : i+nn]
+			i += nn
+			if i < len(s) {
+				fr, fn := utf8.DecodeRuneInString(s[i:])
+				if fr == utf8.RuneError && fn == 1 {
+					break
+				}
+				cluster.Text = s[start : i+fn]
+				cluster.Width = max(cluster.Width, p.RuneWidth(fr))
+				i += fn
+			}
+			continue
+		default:
+			return cluster, i
+		}
+	}
+	return cluster, i
 }

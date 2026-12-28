@@ -120,7 +120,8 @@ type Options struct {
 type Model[M any] struct {
 	updateMu sync.Mutex
 	mu       sync.RWMutex
-	ctx      context.Context
+	initCmd  tea.Cmd
+	update   func(tea.Msg) (tea.Model, tea.Cmd)
 	app      App[M]
 	opt      Options
 	state    M
@@ -166,32 +167,42 @@ func New[M any](ctx context.Context, app App[M], opt Options) (*Model[M], error)
 		opt.Runtime.Environment = cloneEnv(opt.Runtime.Environment)
 	}
 	m := &Model[M]{
-		ctx:   ctx,
-		app:   app,
-		opt:   opt,
-		state: app.Initial,
+		initCmd: waitForContextDone(ctx),
+		app:     app,
+		opt:     opt,
+		state:   app.Initial,
 	}
-	if err := m.refreshFrame(); err != nil {
+	m.update = func(msg tea.Msg) (tea.Model, tea.Cmd) { return m.updateWithContext(ctx, msg) }
+	if err := m.refreshFrame(ctx); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
 func NewProgram[M any](ctx context.Context, app App[M], opt Options, teaOptions ...tea.ProgramOption) (*tea.Program, *Model[M], error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	model, err := New(ctx, app, opt)
 	if err != nil {
 		return nil, nil, err
 	}
 	merged := append([]tea.ProgramOption(nil), teaOptions...)
-	merged = append(merged, tea.WithContext(model.ctx))
+	merged = append(merged, tea.WithContext(ctx))
 	return tea.NewProgram(model, merged...), model, nil
 }
 
 func (m *Model[M]) Init() tea.Cmd {
-	return waitForContextDone(m.ctx)
+	return m.initCmd
 }
 
 func (m *Model[M]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	return m.update(msg)
+}
+
+// Bubble Tea owns the context-free Update interface. New binds this callback
+// to the program context; the implementation passes it through each operation.
+func (m *Model[M]) updateWithContext(ctx context.Context, msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.updateMu.Lock()
 	defer m.updateMu.Unlock()
 
@@ -201,7 +212,7 @@ func (m *Model[M]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case contextCancelledMsg:
-		m.applyEvent(event.Event{Kind: CancelKind, Revision: m.currentRevision()})
+		m.applyEvent(ctx, event.Event{Kind: CancelKind, Revision: m.currentRevision()})
 		return m, tea.Quit
 	case effectBatchMsg:
 		if m.app.Hooks.OnEffectBatch != nil {
@@ -209,16 +220,16 @@ func (m *Model[M]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmds []tea.Cmd
 		for _, outcome := range msg.outcomes {
-			cmd := m.applyEvent(effectOutcomeEvent(outcome))
+			cmd := m.applyEvent(ctx, effectOutcomeEvent(outcome))
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
 		return m, tea.Batch(cmds...)
 	case ActionMsg:
-		return m, m.invokeAction(msg.Call)
+		return m, m.invokeAction(ctx, msg.Call)
 	case actionResultMsg:
-		cmd := m.applyEvent(event.Event{
+		cmd := m.applyEvent(ctx, event.Event{
 			Kind:     ActionInvokedKind,
 			Revision: m.currentRevision(),
 			Payload:  event.ActionInvokedPayload{CallID: msg.call.CallID, ActionID: string(msg.call.ActionID), Target: &event.Target{NodeID: string(msg.call.Target.NodeID), Generation: msg.call.Target.Generation, ObservedRevision: msg.call.Target.ObservedRevision}, Arguments: map[string]any{"call": msg.call.Arguments, "result": msg.result.Output, "status": string(msg.result.Status)}},
@@ -228,24 +239,24 @@ func (m *Model[M]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateRuntime(func(runtime *RuntimeState) {
 			runtime.Viewport = Viewport{Width: msg.Width, Height: msg.Height}
 		})
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     ResizeKind,
 			Revision: m.currentRevision(),
 			Payload:  event.ResizePayload{Width: msg.Width, Height: msg.Height},
 		})
 	case tea.FocusMsg:
 		m.updateRuntime(func(runtime *RuntimeState) { runtime.Focused = true })
-		return m, m.applyEvent(event.Event{Kind: FocusKind, Revision: m.currentRevision()})
+		return m, m.applyEvent(ctx, event.Event{Kind: FocusKind, Revision: m.currentRevision()})
 	case tea.BlurMsg:
 		m.updateRuntime(func(runtime *RuntimeState) { runtime.Focused = false })
-		return m, m.applyEvent(event.Event{Kind: BlurKind, Revision: m.currentRevision()})
+		return m, m.applyEvent(ctx, event.Event{Kind: BlurKind, Revision: m.currentRevision()})
 	case tea.PasteMsg:
 		text, _, err := staveinput.NormalizeText(msg.Content, staveinput.DefaultMaxPasteBytes)
 		if err != nil {
 			m.setError(errors.New("input rejected"))
 			return m, tea.Quit
 		}
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     TextKind,
 			Revision: m.currentRevision(),
 			Payload:  event.TextPayload{Text: text.Value, Committed: true},
@@ -261,31 +272,31 @@ func (m *Model[M]) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				AssociatedText:       msg.SupportsAssociatedText(),
 			}
 		})
-		if err := m.refreshFrame(); err != nil {
+		if err := m.refreshFrame(ctx); err != nil {
 			m.setError(err)
 			return m, tea.Quit
 		}
 		return m, nil
 	case tea.MouseMsg:
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     event.Pointer,
 			Revision: m.currentRevision(),
 			Payload:  newPointerPayload(msg),
 		})
 	case tea.KeyPressMsg:
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     KeyKind,
 			Revision: m.currentRevision(),
 			Payload:  newKeyPayload(msg.Key()),
 		})
 	case tea.KeyReleaseMsg:
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     KeyKind,
 			Revision: m.currentRevision(),
 			Payload:  newKeyPayload(msg.Key()),
 		})
 	case tea.KeyMsg:
-		return m, m.applyEvent(event.Event{
+		return m, m.applyEvent(ctx, event.Event{
 			Kind:     KeyKind,
 			Revision: m.currentRevision(),
 			Payload:  newKeyPayload(msg.Key()),
@@ -336,7 +347,7 @@ func (m *Model[M]) Err() error {
 	return m.lastErr
 }
 
-func (m *Model[M]) applyEvent(ev event.Event) tea.Cmd {
+func (m *Model[M]) applyEvent(ctx context.Context, ev event.Event) tea.Cmd {
 	m.mu.Lock()
 	m.seq++
 	seq := m.seq
@@ -375,12 +386,12 @@ func (m *Model[M]) applyEvent(ev event.Event) tea.Cmd {
 			reducerEvent.Payload = ActionEvent{Call: action.Call{CallID: p.CallID, ActionID: action.ID(p.ActionID)}, Result: action.Result{CallID: p.CallID, ActionID: action.ID(p.ActionID), Status: action.ResultStatus(fmt.Sprint(envelope["status"])), Output: rawJSON(envelope["result"])}}
 		}
 	}
-	next, requests, err := m.app.Reduce(m.ctx, state, reducerEvent)
+	next, requests, err := m.app.Reduce(ctx, state, reducerEvent)
 	if err != nil {
 		m.setError(err)
 		return tea.Quit
 	}
-	nextFrame, err := m.buildFrame(next, runtime)
+	nextFrame, err := m.buildFrame(ctx, next, runtime)
 	if err != nil {
 		m.setError(err)
 		return tea.Quit
@@ -400,16 +411,16 @@ func (m *Model[M]) applyEvent(ev event.Event) tea.Cmd {
 		m.setError(err)
 		return tea.Quit
 	}
-	return m.runEffects(calls)
+	return m.runEffects(ctx, calls)
 }
 
-func (m *Model[M]) invokeAction(call action.Call) tea.Cmd {
+func (m *Model[M]) invokeAction(ctx context.Context, call action.Call) tea.Cmd {
 	m.mu.RLock()
 	state := m.state
 	frame := m.frame
 	seq := m.seq
 	m.mu.RUnlock()
-	registry := m.registry(state, frame.Tree)
+	registry := m.registry(ctx, state, frame.Tree)
 	if registry == nil {
 		return nil
 	}
@@ -422,19 +433,19 @@ func (m *Model[M]) invokeAction(call action.Call) tea.Cmd {
 	return func() tea.Msg {
 		return actionResultMsg{
 			call:   call,
-			result: registry.Invoke(m.ctx, call),
+			result: registry.Invoke(ctx, call),
 		}
 	}
 }
 
-func (m *Model[M]) registry(state M, tree semantic.Tree) *action.Registry {
+func (m *Model[M]) registry(ctx context.Context, state M, tree semantic.Tree) *action.Registry {
 	if m.app.Actions == nil {
 		return nil
 	}
-	return m.app.Actions(m.ctx, state, tree)
+	return m.app.Actions(ctx, state, tree)
 }
 
-func (m *Model[M]) runEffects(calls []effect.Call) tea.Cmd {
+func (m *Model[M]) runEffects(ctx context.Context, calls []effect.Call) tea.Cmd {
 	if len(calls) == 0 {
 		return nil
 	}
@@ -460,17 +471,17 @@ func (m *Model[M]) runEffects(calls []effect.Call) tea.Cmd {
 	return func() tea.Msg {
 		return effectBatchMsg{
 			calls:    cloneEffectCalls(calls),
-			outcomes: executeEffects(m.ctx, calls, m.app.HandleEffect),
+			outcomes: executeEffects(ctx, calls, m.app.HandleEffect),
 		}
 	}
 }
 
-func (m *Model[M]) refreshFrame() error {
+func (m *Model[M]) refreshFrame(ctx context.Context) error {
 	m.mu.RLock()
 	state := m.state
 	runtime := cloneRuntimeState(m.opt.Runtime)
 	m.mu.RUnlock()
-	frame, err := m.buildFrame(state, runtime)
+	frame, err := m.buildFrame(ctx, state, runtime)
 	if err != nil {
 		return err
 	}
@@ -483,26 +494,26 @@ func (m *Model[M]) refreshFrame() error {
 	return nil
 }
 
-func (m *Model[M]) buildFrame(state M, runtime RuntimeState) (Frame, error) {
-	tree, err := m.app.Snapshot(m.ctx, state)
+func (m *Model[M]) buildFrame(ctx context.Context, state M, runtime RuntimeState) (Frame, error) {
+	tree, err := m.app.Snapshot(ctx, state)
 	if err != nil {
 		return Frame{}, err
 	}
 	manifest := detectCapabilities(runtime)
 	if m.app.Capabilities != nil {
-		manifest = m.app.Capabilities(m.ctx, state, runtime)
+		manifest = m.app.Capabilities(ctx, state, runtime)
 	}
 	rf := m.app.Render
 	if rf == nil {
 		rf = defaultRender
 	}
-	result, err := rf(m.ctx, tree, manifest, runtime.Viewport)
+	result, err := rf(ctx, tree, manifest, runtime.Viewport)
 	if err != nil {
 		return Frame{}, err
 	}
 	features := defaultFeatures(manifest, runtime)
 	if m.app.Features != nil {
-		features = m.app.Features(m.ctx, state, manifest, runtime)
+		features = m.app.Features(ctx, state, manifest, runtime)
 	}
 	frame := Frame{
 		Tree:         tree,
@@ -511,7 +522,7 @@ func (m *Model[M]) buildFrame(state M, runtime RuntimeState) (Frame, error) {
 		Features:     features,
 		Runtime:      runtime,
 	}
-	if registry := m.registry(state, tree); registry != nil {
+	if registry := m.registry(ctx, state, tree); registry != nil {
 		frame.ActionManifest = registry.Manifest()
 	}
 	return frame, nil

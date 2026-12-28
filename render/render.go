@@ -17,6 +17,10 @@ import (
 	"github.com/ben-ranford/stave/theme"
 )
 
+const ansiReset = "\x1b[0m"
+
+const surfaceInsetRole = "surface.inset"
+
 const machineSchemaVersion = "stave-render-v1"
 
 type EventContext struct {
@@ -34,7 +38,6 @@ type Budgets struct {
 }
 
 type Request struct {
-	Context      context.Context
 	Tree         semantic.Tree
 	Theme        theme.Resolved
 	Capabilities capability.Manifest
@@ -77,16 +80,25 @@ func ANSI(text string, level capability.ColorLevel, fg string) string {
 }
 
 func Render(r Request) (Result, error) {
-	return RenderSelected(r, OutputAll)
+	return RenderContext(context.Background(), r)
+}
+
+// RenderContext renders with the caller's cancellation and deadline.
+func RenderContext(ctx context.Context, r Request) (Result, error) {
+	return RenderSelectedContext(ctx, r, OutputAll)
 }
 
 // RenderSelected shares validation, layout, and surface construction while
 // materializing only the requested products.
 func RenderSelected(r Request, outputs Outputs) (Result, error) {
+	return RenderSelectedContext(context.Background(), r, outputs)
+}
+
+// RenderSelectedContext renders the selected products with caller cancellation.
+func RenderSelectedContext(ctx context.Context, r Request, outputs Outputs) (Result, error) {
 	if outputs == 0 || outputs&^OutputAll != 0 {
 		return Result{}, fmt.Errorf("invalid render output selection")
 	}
-	ctx := r.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -133,47 +145,7 @@ func RenderSelected(r Request, outputs Outputs) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var patch surface.Patch
-	if outputs&OutputPatch != 0 {
-		patch = surface.Diff(zeroSurface(grid, r.Previous), grid)
-	}
-	plain := ""
-	if outputs&(OutputPlain|OutputMachine) != 0 {
-		plain = renderPlain(indexed, r.Capabilities)
-		if err := enforceByteBudget(plain, budgets.MaxBytes); err != nil {
-			return Result{}, err
-		}
-	}
-	machine := []byte(nil)
-	if outputs&OutputMachine != 0 {
-		machine, err = renderMachine(r, plan, grid, plain, budgets.MaxBytes)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	if outputs&OutputPlain == 0 {
-		plain = ""
-	}
-	terminal := ""
-	if outputs&OutputTerminal != 0 {
-		writer := Writer{Manifest: r.Capabilities, ByteLimit: budgets.MaxBytes}
-		terminal, err = writer.Render(grid)
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	return Result{
-		Viewport:     viewport,
-		Capabilities: r.Capabilities,
-		ThemeHash:    r.Theme.HashString(),
-		Event:        r.Event,
-		Plan:         plan,
-		Surface:      grid,
-		Patch:        patch,
-		Plain:        plain,
-		Machine:      machine,
-		Terminal:     terminal,
-	}, nil
+	return renderOutputs(r, outputs, viewport, plan, grid, budgets, indexed)
 }
 
 type renderNode struct {
@@ -205,16 +177,7 @@ func buildSurface(r Request, plan layout.Plan, budgets Budgets, indexed renderIn
 			text = width.ASCIIOnly(text)
 		}
 		text = width.Truncate(text, box.Clip.Width, truncationIndicator(r))
-		if err := builder.WithText(
-			box.Rect.X,
-			box.Rect.Y,
-			text,
-			styleForNode(node, r.Theme),
-			linkForNode(node),
-			node.ID(),
-			node.Generation(),
-			box.Clip,
-		); err != nil {
+		if err := builder.WithText(box.Rect.X, box.Rect.Y, text, surface.TextOptions{Style: styleForNode(node, r.Theme), Link: linkForNode(node), NodeID: node.ID(), Generation: node.Generation(), Clip: box.Clip}); err != nil {
 			return surface.Surface{}, err
 		}
 	}
@@ -355,7 +318,7 @@ func styleForNode(node semantic.Node, resolved theme.Resolved) surface.ResolvedS
 		style = applyStatusVariant(style, resolved, variant)
 	case "code":
 		style.Foreground = tokenString(resolved, "ink.code", "#7dd3fc")
-		style.Background = tokenString(resolved, "surface.inset", style.Background)
+		style.Background = tokenString(resolved, surfaceInsetRole, style.Background)
 	case "button", "menuitem", "tab":
 		style.Foreground = tokenString(resolved, "action.primary.fg", style.Foreground)
 		style.Background = tokenString(resolved, "action.primary.bg", style.Background)
@@ -364,7 +327,7 @@ func styleForNode(node semantic.Node, resolved theme.Resolved) surface.ResolvedS
 	case "columnheader", "rowheader":
 		style.Foreground = tokenString(resolved, "table.header", style.Foreground)
 	case "textbox", "searchbox", "combobox":
-		style.Background = tokenString(resolved, "surface.inset", style.Background)
+		style.Background = tokenString(resolved, surfaceInsetRole, style.Background)
 	case "form":
 		style.Foreground = tokenString(resolved, "form.label", style.Foreground)
 	}
@@ -439,7 +402,7 @@ func validateResolvedTheme(resolved theme.Resolved) error {
 		"surface.canvas",
 		"surface.raised",
 		"surface.overlay",
-		"surface.inset",
+		surfaceInsetRole,
 		"surface.selected",
 		"ink.primary",
 		"ink.secondary",
@@ -593,38 +556,9 @@ func (w Writer) Render(s surface.Surface) (string, error) {
 		return out, nil
 	}
 	var b strings.Builder
-	var current surface.ResolvedStyle
 	for y := 0; y < s.Height; y++ {
-		for x := 0; x < s.Width; x++ {
-			cell := s.At(x, y)
-			if cell.Continuation {
-				continue
-			}
-			style := styleByID(s, cell.Style)
-			if cell.Grapheme == "" && style == (surface.ResolvedStyle{}) && current != (surface.ResolvedStyle{}) {
-				b.WriteByte(' ')
-				continue
-			}
-			if style != current {
-				if current != (surface.ResolvedStyle{}) {
-					b.WriteString("\x1b[0m")
-				}
-				seq, err := w.styleSequence(style)
-				if err != nil {
-					return "", err
-				}
-				b.WriteString(seq)
-				current = style
-			}
-			text := cell.Grapheme
-			if text == "" {
-				text = " "
-			}
-			b.WriteString(iterminal.Sanitize(text))
-		}
-		if current != (surface.ResolvedStyle{}) {
-			b.WriteString("\x1b[0m")
-			current = surface.ResolvedStyle{}
+		if err := w.renderRow(&b, s, y); err != nil {
+			return "", err
 		}
 		if y+1 < s.Height {
 			b.WriteByte('\n')
@@ -648,7 +582,7 @@ func (w Writer) wrapText(text string, style surface.ResolvedStyle) (string, erro
 	if seq == "" {
 		return text, nil
 	}
-	return seq + text + "\x1b[0m", nil
+	return seq + text + ansiReset, nil
 }
 
 func (w Writer) allowANSI() bool {
@@ -683,21 +617,7 @@ func (w Writer) styleSequence(style surface.ResolvedStyle) (string, error) {
 		parts = append(parts, "7")
 	}
 	switch w.Manifest.Color {
-	case capability.ColorTrueColor:
-		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
-			parts = append(parts, fg)
-		}
-		if bg, ok := colorSequence(style.Background, "48", w.Manifest.Color); ok {
-			parts = append(parts, bg)
-		}
-	case capability.ColorANSI256:
-		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
-			parts = append(parts, fg)
-		}
-		if bg, ok := colorSequence(style.Background, "48", w.Manifest.Color); ok {
-			parts = append(parts, bg)
-		}
-	case capability.ColorANSI16:
+	case capability.ColorTrueColor, capability.ColorANSI256, capability.ColorANSI16:
 		if fg, ok := colorSequence(style.Foreground, "38", w.Manifest.Color); ok {
 			parts = append(parts, fg)
 		}
@@ -845,3 +765,90 @@ func ansi16Background(code int) int {
 }
 
 func sq(v int) int { return v * v }
+
+func (w Writer) renderRow(b *strings.Builder, s surface.Surface, y int) error {
+	var current surface.ResolvedStyle
+	for x := 0; x < s.Width; x++ {
+		cell := s.At(x, y)
+		if cell.Continuation {
+			continue
+		}
+		style := styleByID(s, cell.Style)
+		if cell.Grapheme == "" && style == (surface.ResolvedStyle{}) && current != (surface.ResolvedStyle{}) {
+			b.WriteByte(' ')
+			continue
+		}
+		if err := w.transitionStyle(b, &current, style); err != nil {
+			return err
+		}
+		text := cell.Grapheme
+		if text == "" {
+			text = " "
+		}
+		b.WriteString(iterminal.Sanitize(text))
+	}
+	if current != (surface.ResolvedStyle{}) {
+		b.WriteString(ansiReset)
+	}
+	return nil
+}
+
+func (w Writer) transitionStyle(b *strings.Builder, current *surface.ResolvedStyle, style surface.ResolvedStyle) error {
+	if style != *current {
+		if *current != (surface.ResolvedStyle{}) {
+			b.WriteString(ansiReset)
+		}
+		seq, err := w.styleSequence(style)
+		if err != nil {
+			return err
+		}
+		b.WriteString(seq)
+		*current = style
+	}
+	return nil
+}
+
+func renderOutputs(r Request, outputs Outputs, viewport layout.Size, plan layout.Plan, grid surface.Surface, budgets Budgets, indexed renderIndex) (Result, error) {
+	var err error
+	var patch surface.Patch
+	if outputs&OutputPatch != 0 {
+		patch = surface.Diff(zeroSurface(grid, r.Previous), grid)
+	}
+	plain := ""
+	if outputs&(OutputPlain|OutputMachine) != 0 {
+		plain = renderPlain(indexed, r.Capabilities)
+		if err := enforceByteBudget(plain, budgets.MaxBytes); err != nil {
+			return Result{}, err
+		}
+	}
+	machine := []byte(nil)
+	if outputs&OutputMachine != 0 {
+		machine, err = renderMachine(r, plan, grid, plain, budgets.MaxBytes)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	if outputs&OutputPlain == 0 {
+		plain = ""
+	}
+	terminal := ""
+	if outputs&OutputTerminal != 0 {
+		writer := Writer{Manifest: r.Capabilities, ByteLimit: budgets.MaxBytes}
+		terminal, err = writer.Render(grid)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	return Result{
+		Viewport:     viewport,
+		Capabilities: r.Capabilities,
+		ThemeHash:    r.Theme.HashString(),
+		Event:        r.Event,
+		Plan:         plan,
+		Surface:      grid,
+		Patch:        patch,
+		Plain:        plain,
+		Machine:      machine,
+		Terminal:     terminal,
+	}, nil
+}
